@@ -13,7 +13,7 @@
 
 namespace mu {
 
-enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3 };
+enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3, Wait = 4 };
 
 struct EngineStatus {
   int sampleRate = 0, outBufferFrames = 0, outBurst = 0, inputPreset = 0, sessionId = 0;
@@ -36,16 +36,21 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   void setUserOffsetMs(float ms) { userOffsetSec_.store(ms / 1000.0); }
   void startTuner();
   bool tuner(float out[4]);  // freq, confidence, level dB, voiced
+  // Wait Mode: stops clicks/backing and listens for the target note/chord.
+  void startWait(const int* midis, int n, bool requireAttack);
+  // out = [matched, heardAttempt, detMidi, cents, missingPc, extraPc, seq]; returns false if not in Wait mode.
+  bool pollWait(float out[7]);
   // Schedule clicks at song times (s) with song time 0 = now + leadIn. collect = record mic onsets (calibration).
   void startClicks(const double* t, const bool* accent, int n, double leadInSec, float gain, bool collect);
   int onsets(double* out, int max);
   void loadSong(const ExpectedEvent* ev, int n);
-  bool startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain);
+  bool startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain,
+                 double muteBackingBeforeSec = -100.0);
   // Backing: two prerendered mono tracks (band, guide) whose sample 0 is song time -prerollSec, mixed under the
-  // clicks while a song plays. Replacing them briefly mutes the backing (never call while playing).
+  // clicks while a song plays. Double-buffered so it never races with the audio callback.
   void setBacking(std::vector<int16_t>&& band, std::vector<int16_t>&& guide, double prerollSec);
   void setBackingGains(float band, float guide) { bandGain_.store(band); guideGain_.store(guide); }
-  int sampleRate() const { return sr_; }
+  int sampleRate() const { return sr_.load(std::memory_order_acquire); }
   int poll(Judgement* out, int max);
   int finishPlay(Judgement* out, int max);
   void stopAll();
@@ -58,12 +63,13 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
  private:
   void analysisLoop();
   bool setModeSync(Mode m);
+  void waitCallbackIdle();
   void refreshTimestamps();
   double outputFrameOfInput(long long streamIdx);
   void scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain);
 
   std::shared_ptr<oboe::AudioStream> out_, in_;
-  int sr_ = 48000;
+  std::atomic<int> sr_{48000};
   // callback-owned
   std::vector<float> inBuf_;
   long long framesWritten_ = 0, inCounter_ = 0;
@@ -72,17 +78,20 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   SpscQueue<float> ring_{1 << 17};
   SpscQueue<Judgement> judgements_{1024};
   std::atomic<long long> framesWrittenA_{0}, inOffset_{0}, xruns_{0};
-  std::atomic<long long> songStartFrame_{0};
+  std::atomic<long long> songStartFrame_{0}, backingStartFrame_{0};
   std::atomic<double> userOffsetSec_{0};
   std::atomic<bool> disconnected_{false}, running_{false}, tsValid_{false};
+  std::atomic<int> inCallback_{0};
   // click schedule, double-buffered: UI fills the inactive bank, then publishes it
   static constexpr int kMaxClicks = 4096;
   std::vector<long long> clickFrame_[2]; std::vector<uint8_t> clickAccent_[2];
   std::atomic<int> clickCount_[2]; std::atomic<int> activeBank_{-1}; std::atomic<float> clickGain_{0.5f};
   std::vector<float> clickHi_, clickLo_;
-  // backing tracks (int16 to halve memory); the callback reads them only while backingReady_ && backingPlaying_
-  std::vector<int16_t> band_, guide_; long long backingPreroll_ = 0;
-  std::atomic<bool> backingReady_{false}, backingPlaying_{false};
+  // backing tracks (double-buffered int16 to halve memory and swap safely without racing the callback)
+  std::vector<int16_t> band_[2], guide_[2];
+  long long backingPreroll_[2] = {0, 0};
+  std::atomic<int> backingBank_{-1};
+  std::atomic<bool> backingPlaying_{false};
   std::atomic<float> bandGain_{0.f}, guideGain_{0.f};
   float bandG_ = 0.f, guideG_ = 0.f;  // callback-owned smoothed gains
   // seqlock'd mapping data written by the analysis thread / callback
@@ -97,7 +106,13 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::unique_ptr<PlayAnalyzer> play_;
   std::unique_ptr<Tuner> tuner_;
   std::unique_ptr<OnsetCollector> collector_;
+  std::unique_ptr<WaitDetector> waiter_;
   std::atomic<float> tFreq_{0}, tConf_{0}, tDb_{-100}; std::atomic<bool> tVoiced_{false};
+  // Wait mode status (seqlock-like seq counter)
+  std::atomic<unsigned> waitSeq_{0};
+  std::atomic<bool> wMatched_{false}, wHeard_{false};
+  std::atomic<int> wMidi_{-1}, wMissing_{-1}, wExtra_{-1};
+  std::atomic<float> wCents_{0.f};
   long long analysisCounter_ = 0;
   int inputPreset_ = 0, sessionId_ = 0;
 };

@@ -79,6 +79,35 @@ class OnlineTest {
         SongParser.parse(Json.encodeToString(com.theerfan.mu.song.Song.serializer(), s))
     }
 
+    @Test fun songsterrGraceNotesPartialTiesAndChordCarryover() {
+        val guitar = Json.parseToJsonElement("""
+            {"tuning":[64,59,55,50,45,40],"capo":2,"automations":{"tempo":[{"measure":0,"position":0,"bpm":120}]},
+             "measures":[
+               {"signature":[4,4],"voices":[{"beats":[
+                  {"duration":[1,2],"chord":{"text":"Em7"},"notes":[{"string":5,"fret":0},{"string":4,"fret":2},{"string":1,"fret":3},{"string":0,"fret":3}]},
+                  {"duration":[1,64],"graceNote":"onBeat","notes":[{"string":4,"fret":1}]},
+                  {"duration":[1,2],"notes":[{"string":5,"fret":0},{"string":4,"fret":2},{"string":1,"fret":3},{"string":0,"fret":3}]}
+               ]}]},
+               {"voices":[{"beats":[
+                  {"duration":[1,1],"chord":{"text":"Dsus4"},"notes":[{"string":0,"fret":3,"tie":true},{"string":1,"fret":3,"tie":true},{"string":2,"fret":2},{"string":3,"fret":0}]}
+               ]}]}
+             ]}""").jsonObject
+        val s = SongsterrConverter.convert(guitar, emptyList(), "Wonderwall", "Oasis", "Rhythm")
+        assertEquals(2, s.capo)
+        assertTrue(s.requiresSetupNote)
+        assertEquals("Standard", s.tuningLabel)
+        // Beat 2 (second Em7) should stay on beat 2 (t = 1.0s), NOT shifted by the grace note!
+        val emStrums = s.events.filter { it.notes.size == 4 && it.chord == "Em7" }
+        assertEquals(2, emStrums.size)
+        assertEquals(1.0, emStrums[1].t, 1e-6)
+        // Dsus4 keeps all 4 sounding strings (including the 2 tied treble strings)
+        val dsus4 = s.events.last()
+        assertEquals("Dsus4", dsus4.chord)
+        assertEquals(4, dsus4.notes.size)
+        assertEquals(2.0, dsus4.t, 1e-6)
+        SongParser.parse(Json.encodeToString(com.theerfan.mu.song.Song.serializer(), s))
+    }
+
     @Test fun classtabIndexAndEntities() {
         val html = """
             <b>Isaac Alb&eacute;niz &#160;(Isaak Albeniz)</b>&#160; (1860-1909)<br>

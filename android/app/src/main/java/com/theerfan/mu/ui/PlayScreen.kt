@@ -1,5 +1,10 @@
 package com.theerfan.mu.ui
 
+import android.content.Intent
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -8,15 +13,18 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +39,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -51,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -64,6 +73,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -71,43 +81,39 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.Intent
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.input.pointer.pointerInput
 import com.theerfan.mu.audio.AudioDecoder
 import com.theerfan.mu.audio.AudioRoute
+import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.BackingBuilder
 import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.BandMode
-import com.theerfan.mu.audio.GuideMode
-import com.theerfan.mu.audio.SynthNotes
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.theerfan.mu.audio.CalibrationStore
+import com.theerfan.mu.audio.GuideMode
 import com.theerfan.mu.audio.NativeAudio
+import com.theerfan.mu.audio.SynthNotes
+import com.theerfan.mu.play.Grade
 import com.theerfan.mu.play.Judgement
 import com.theerfan.mu.play.Kind
+import com.theerfan.mu.play.Notes
 import com.theerfan.mu.play.ProgressStore
 import com.theerfan.mu.play.Summary
+import com.theerfan.mu.play.feedback
 import com.theerfan.mu.play.points
 import com.theerfan.mu.play.stars
 import com.theerfan.mu.play.summarize
 import com.theerfan.mu.song.Arrangements
+import com.theerfan.mu.song.Difficulty
 import com.theerfan.mu.song.DifficultyProfile
 import com.theerfan.mu.song.Song
-import com.theerfan.mu.song.Version
+import com.theerfan.mu.song.SongEvent
 import com.theerfan.mu.song.SongRepository
 import com.theerfan.mu.song.Timing
+import com.theerfan.mu.song.Version
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -138,20 +144,21 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var phase by remember { mutableStateOf(Phase.SETUP) }
     var speed by remember { mutableFloatStateOf(1f) }
     var clickThrough by remember { mutableStateOf(true) }
+    var waitMode by remember { mutableStateOf(false) }
+    var autoSpeedUp by remember { mutableStateOf(false) }   // optional, OFF by default
     var songTime by remember { mutableDoubleStateOf(-10.0) }
     val judged = remember { mutableStateMapOf<Int, Judgement>() }
     var all by remember { mutableStateOf(listOf<Judgement>()) }
     var last by remember { mutableStateOf<Judgement?>(null) }
-    var score by remember { mutableIntStateOf(0) }
+    var lastWallMs by remember { mutableStateOf(0L) }
     var streak by remember { mutableIntStateOf(0) }
     var summary by remember { mutableStateOf<Summary?>(null) }
     var finished by remember { mutableStateOf(false) }
     var newBest by remember { mutableStateOf(false) }
     var runId by remember { mutableIntStateOf(0) }
-    var stopRequested by remember { mutableStateOf(false) }
     val store = remember { CalibrationStore(context) }
     val progress = remember { ProgressStore(context) }
-    val route = remember(runId) { AudioRoute.current(context) }
+    val route = remember(runId, ready) { AudioRoute.current(context) }
     val calibrated = store.tap(route) != null || store.loopback(route) != null
 
     // backing: band (synth or a recording), guide (your part), chosen per song
@@ -184,22 +191,37 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var pos by remember { mutableDoubleStateOf(0.0) }                 // where the next run starts / where we paused
     var runStart by remember { mutableDoubleStateOf(0.0) }            // practice seconds where the current run begins
     var segBase by remember { mutableIntStateOf(0) }                  // first event index loaded into the scorer
+    var segEnd by remember { mutableIntStateOf(0) }                   // exclusive end event index loaded into the scorer
     var loop by remember { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
-    var practice by remember { mutableStateOf(false) }                // seeked or looped: results are a practice summary
+    var practice by remember { mutableStateOf(false) }                // seeked, looped, or wait mode
     var pauseRequested by remember { mutableStateOf(false) }
-    var seekTo by remember { mutableStateOf<Double?>(null) }           // a seek made while playing, applied when the run stops
-    var continueAfterSeek by remember { mutableStateOf(false) }        // that seek should keep playing, not open the pause panel
-    var restartAt by remember { mutableStateOf<Double?>(null) }        // tempo changed while playing: resume here
+    var seekTo by remember { mutableStateOf<Double?>(null) }          // a seek made while playing, applied when the run stops
+    var continueAfterSeek by remember { mutableStateOf(false) }       // that seek should keep playing, not open pause panel
+    var restartAt by remember { mutableStateOf<Double?>(null) }       // tempo/reconnect changed while playing: resume here
+    var pendingSpeed by remember { mutableStateOf<Float?>(null) }     // applied cleanly once current run exits
     var renderedKey by remember { mutableStateOf<List<Any?>?>(null) }
+    var playJob by remember { mutableStateOf<Job?>(null) }
+
+    // Wait Mode & transient status toast state
+    var waitingIndex by remember { mutableStateOf<Int?>(null) }
+    var waitHint by remember { mutableStateOf<String?>(null) }
+    var skipRequested by remember { mutableStateOf(false) }
+    var statusToast by remember { mutableStateOf<Pair<String, Color>?>(null) }
+    var statusToastUntilMs by remember { mutableStateOf(0L) }
+
+    fun showToast(msg: String, color: Color, durationMs: Long = 2600L) {
+        statusToast = msg to color
+        statusToastUntilMs = System.currentTimeMillis() + durationMs
+    }
 
     fun guideGain() = when (guideMode) { GuideMode.OFF -> 0f; GuideMode.ALWAYS -> 0.55f; GuideMode.AUTO -> 0.6f * struggle.coerceIn(0f, 1f) }
     fun bandGain() = if (bandMode == BandMode.OFF) 0f else bandVol
 
-    /** Renders the backing for the current tempo/version/settings unless that's already done. False = can't play. */
-    suspend fun ensureBacking(): Boolean {
-        val key = listOf(speed, versionIdx, bandMode, recStart, recName)
+    /** Renders the backing for the given tempo/version/settings unless already done. False = can't play. */
+    suspend fun ensureBacking(forSpeed: Float): Boolean {
+        val key = listOf(forSpeed, versionIdx, bandMode, recStart, recName, AudioSession.sampleRate)
         if (key == renderedKey) return true
-        val sp = speed.toDouble()
+        val sp = forSpeed.toDouble()
         preparing = if (bandMode == BandMode.RECORDING && recPcm == null) "Loading recording…" else "Preparing backing…"
         backingError = null
         val result = runCatching {
@@ -219,36 +241,74 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     }
 
     /** Starts a run at score position [p100] (loop end or song end stops it) after [countIn] clicks. */
-    fun playFrom(p100: Double, countIn: Int = barEvery) = scope.launch {
-        if (!ensureBacking()) { phase = if (phase == Phase.PLAYING) Phase.PAUSED else phase; return@launch }
-        val sp = speed.toDouble()
-        val t0 = (p100 / sp).coerceIn(0.0, song.endTime / sp)
-        val exp = Timing.expected(song, sp)
-        val from = Timing.firstAtOrAfter(exp.times, t0 - 0.02)
-        val to = loop?.let { Timing.firstAtOrAfter(exp.times, it.endInclusive / sp) }?.coerceAtLeast(from) ?: exp.times.size
-        val n0 = exp.counts.take(from).sum(); val n1 = n0 + exp.counts.slice(from until to).sum()
-        NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
-        segBase = from
-        val clicks = Timing.clicksFrom(song, sp, t0, countIn, clickThrough)
-        NativeAudio.setUserOffsetMs(store.effective(AudioRoute.current(context)))
-        NativeAudio.setBackingGains(bandGain(), guideGain())
-        pauseRequested = false; seekTo = null; restartAt = null
-        runStart = t0; songTime = t0 - clicks.leadInSec
-        if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, 0.6f)) { phase = Phase.PLAYING; runId++ }
+    fun playFrom(p100: Double, countIn: Int = barEvery, fromOverride: Int? = null, useSpeed: Float = speed) {
+        playJob?.cancel()
+        playJob = scope.launch {
+            if (!ready) {
+                phase = if (phase == Phase.PLAYING) Phase.PAUSED else phase
+                return@launch
+            }
+            if (!ensureBacking(useSpeed)) {
+                phase = if (phase == Phase.PLAYING) Phase.PAUSED else phase
+                return@launch
+            }
+            speed = useSpeed
+            val sp = useSpeed.toDouble()
+            val curLoop = loop
+            val t0 = (p100 / sp).coerceIn(0.0, song.endTime / sp)
+            val exp = Timing.expected(song, sp)
+            val from = (fromOverride ?: Timing.firstAtOrAfter(exp.times, t0 - 0.02)).coerceIn(0, exp.times.size)
+            val to = curLoop?.let { Timing.firstAtOrAfter(exp.times, it.endInclusive / sp + 0.02) }?.coerceIn(from, exp.times.size) ?: exp.times.size
+            val n0 = exp.counts.take(from).sum()
+            val n1 = n0 + exp.counts.slice(from until to).sum()
+            NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
+            segBase = from
+            segEnd = to
+            val clicks = if (countIn > 0) Timing.clicksFrom(song, sp, t0, countIn, clickThrough)
+            else {
+                // Zero count-in resume (e.g. immediately after Wait Mode match): start scrolling right away
+                val songBeats = if (clickThrough) Timing.beatTimes(song.tempoMap, song.endTime).map { it / sp }.filter { it >= t0 + 0.02 } else emptyList()
+                val beatIdx0 = if (clickThrough) Timing.firstAtOrAfter(Timing.beatTimes(song.tempoMap, song.endTime).map { it / sp }.toDoubleArray(), t0 + 0.02) else 0
+                Timing.Clicks(
+                    songBeats.toDoubleArray(),
+                    BooleanArray(songBeats.size) { (beatIdx0 + it) % barEvery == 0 },
+                    0.04,
+                )
+            }
+            NativeAudio.setUserOffsetMs(store.effective(AudioRoute.current(context)))
+            NativeAudio.setBackingGains(bandGain(), guideGain())
+            pauseRequested = false; seekTo = null; restartAt = null; pendingSpeed = null
+            waitingIndex = null; waitHint = null; skipRequested = false
+            runStart = t0
+            songTime = t0 - clicks.leadInSec
+            // Mute backing before t0 during seek/loop count-ins so the previous bar doesn't bleed into the count-in.
+            val muteBefore = if (t0 <= 0.05) -BACKING_PREROLL_SEC else t0 - 0.02
+            if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, 0.6f, muteBefore)) {
+                phase = Phase.PLAYING
+                runId++
+            }
+        }
     }
 
-    fun resetStats() { judged.clear(); all = emptyList(); last = null; score = 0; streak = 0; summary = null; newBest = false; struggle = 0f }
+    fun resetStats() {
+        judged.clear(); all = emptyList(); last = null; lastWallMs = 0L; streak = 0
+        summary = null; newBest = false; struggle = 0f; waitingIndex = null; waitHint = null
+    }
 
     fun finishRun(completed: Boolean) {
-        val s = if (!practice && completed) summarize(all, times.size) { song.events[it].isChord }
+        playJob?.cancel()
+        NativeAudio.stopAll()
+        waitingIndex = null; waitHint = null
+        val isCleanFull = !practice && !waitMode && completed
+        val s = if (isCleanFull) summarize(all, times.size) { song.events[it].isChord }
         else {
-            // a practice run (seeks, loops, or ended early): score only the notes that were actually played
+            // Practice / Wait / looped / early-stopped run: score deduplicated judged events
             val idx = judged.keys.sorted()
             val remap = idx.withIndex().associate { (k, v) -> v to k }
             val js = idx.map { i -> judged.getValue(i).copy(index = remap.getValue(i)) } + all.filter { it.kind == Kind.EXTRA }
             summarize(js, idx.size) { song.events[idx[it]].isChord }
         }
-        finished = completed && !practice
+        finished = isCleanFull
         if (finished) newBest = progress.record(version.progressKey(songId), s)
         summary = s
         phase = Phase.RESULTS
@@ -256,9 +316,18 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
     fun changeSpeed(v: Float) {
         val nv = v.coerceIn(0.4f, 1.5f)
-        if (nv == speed) return
-        if (phase == Phase.PLAYING && preparing == null) restartAt = maxOf(songTime, runStart) * speed   // resume right here at the new tempo
-        speed = nv
+        if (abs(nv - (pendingSpeed ?: speed)) < 0.005f) return
+        if (phase == Phase.PLAYING) {
+            if (preparing != null) {
+                playFrom(pos, countIn = maxOf(2, barEvery / 2), useSpeed = nv)
+            } else {
+                pendingSpeed = nv
+                restartAt = maxOf(songTime, runStart) * speed   // applied cleanly once current run loop exits
+            }
+        } else {
+            speed = nv
+            songTime = pos / nv
+        }
     }
 
     fun seek(practiceSec: Double) {
@@ -275,56 +344,204 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
     }
 
+    // Pause cleanly when app goes to background (`ready` drops to false) so audio lifecycle stays consistent.
+    LaunchedEffect(ready) {
+        if (!ready && phase == Phase.PLAYING) {
+            playJob?.cancel()
+            val sp = speed.toDouble()
+            pos = (maxOf(songTime, runStart) * sp).coerceIn(0.0, song.endTime)
+            waitingIndex = null; waitHint = null
+            NativeAudio.stopAll()
+            phase = Phase.PAUSED
+        } else if (ready) {
+            renderedKey = null  // ensure backing is valid for the current engine instance
+        }
+    }
+
     LaunchedEffect(runId) {
         if (phase != Phase.PLAYING) return@LaunchedEffect
         val buf = FloatArray(64 * Judgement.FLOATS)
-        val sp = speed.toDouble(); val tt = times; val base0 = segBase
+        val waitBuf = FloatArray(7)
+        val sp = speed.toDouble(); val tt = times; val base0 = segBase; val endIdx = segEnd
+        val curLoop = loop
         val end = song.endTime / sp + 1.6
-        val loopEnd = loop?.let { it.endInclusive / sp }
+        val loopEnd = curLoop?.let { it.endInclusive / sp }
+
+        fun recordJudgement(j: Judgement) {
+            all = all + j
+            if (j.kind != Kind.EXTRA && j.index >= 0) judged[j.index] = j
+            if (j.kind != Kind.MISS || last == null || j.songTime >= (last?.songTime ?: 0f)) {
+                last = j
+                lastWallMs = System.currentTimeMillis()
+            }
+            streak = if (j.kind == Kind.HIT) streak + 1 else if (j.kind == Kind.EXTRA) streak else 0
+            struggle = when (j.kind) {
+                Kind.MISS, Kind.WRONG -> struggle + 0.34f
+                Kind.HIT -> struggle - 0.25f
+                else -> struggle
+            }.coerceIn(0f, 1.2f)
+        }
+
         fun apply(js: List<Judgement>, dueBefore: Double = Double.MAX_VALUE) {
             for (j0 in js) {
                 val j = if (j0.index >= 0) j0.copy(index = j0.index + base0) else j0
-                if (j.kind != Kind.EXTRA && j.index >= 0 && tt.getOrElse(j.index) { 0.0 } >= dueBefore) continue   // not reached yet
-                all = all + j
-                if (j.kind != Kind.EXTRA && j.index >= 0) judged[j.index] = j
-                if (j.kind != Kind.MISS || last == null || j.songTime > (last?.songTime ?: 0f)) last = j
-                score += points(j)
-                streak = if (j.kind == Kind.HIT) streak + 1 else if (j.kind == Kind.EXTRA) streak else 0
-                // falling behind raises the guide; clean hits fade it back out
-                struggle = when (j.kind) { Kind.MISS, Kind.WRONG -> struggle + 0.34f; Kind.HIT -> struggle - 0.25f; else -> struggle }.coerceIn(0f, 1.2f)
+                if (j.kind != Kind.EXTRA && j.index >= 0 && tt.getOrElse(j.index) { 0.0 } >= dueBefore) continue
+                recordJudgement(j)
             }
         }
+
         var sentGuide = -1f
+        var frameTick = 0
+        var nextWaitIdx = base0
         var outcome: String
+        var waitResumeNextIdx: Int? = null
+
         while (true) {
             withFrameNanos { }
+            // Check for audio disconnect (e.g. headphones plugged/unplugged) every ~0.5s
+            if (++frameTick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
+                showToast("Audio output changed (${AudioRoute.current(context).label})", MuColors.cyan)
+                restartAt = maxOf(songTime, runStart) * sp
+            }
             songTime = NativeAudio.songTime()
             val n = NativeAudio.poll(buf)
             if (n > 0) apply(Judgement.unpack(buf, n))
             struggle *= 0.997f
             val g = guideGain()
             if (abs(g - sentGuide) > 0.01f) { NativeAudio.setBackingGains(bandGain(), g); sentGuide = g }
+
+            // Wait Mode: if the next unjudged event reaches the playhead without already being hit, pause and listen for it!
+            if (waitMode) {
+                while (nextWaitIdx < endIdx && judged[nextWaitIdx]?.kind.let { it == Kind.HIT || it == Kind.PARTIAL }) {
+                    nextWaitIdx++
+                }
+                if (nextWaitIdx < endIdx && songTime >= tt[nextWaitIdx] + 0.05) {
+                    val idx = nextWaitIdx
+                    val targetEvent = song.events[idx]
+                    val targetMidis = targetEvent.notes.map { it.midi }.toIntArray()
+                    val prevMidis = if (idx > 0) song.events[idx - 1].notes.map { it.midi } else emptyList()
+                    val requireAttack = prevMidis == targetMidis.toList()
+
+                    songTime = tt[idx]
+                    // Drain any in-flight judgements before switching to Wait Mode
+                    val pn = NativeAudio.poll(buf)
+                    if (pn > 0) apply(Judgement.unpack(buf, pn), dueBefore = tt[idx] + 0.01)
+                    if (judged[idx]?.kind == Kind.HIT || judged[idx]?.kind == Kind.PARTIAL) {
+                        nextWaitIdx++
+                        continue
+                    }
+
+                    waitingIndex = idx
+                    waitHint = waitPrompt(targetEvent)
+                    skipRequested = false
+                    NativeAudio.startWait(targetMidis, requireAttack)
+
+                    var lastSeq = -1f
+                    var waitDoneOutcome: String? = null
+                    while (true) {
+                        withFrameNanos { }
+                        if (++frameTick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
+                            NativeAudio.startWait(targetMidis, false)
+                        }
+                        if (pauseRequested) { waitDoneOutcome = "pause"; break }
+                        if (restartAt != null) { waitDoneOutcome = "tempo"; break }
+                        if (skipRequested) {
+                            skipRequested = false
+                            recordJudgement(Judgement(Kind.MISS, Grade.NONE, idx, 0f, tt[idx].toFloat(), -1, 0f, -1f, -1, -1))
+                            waitDoneOutcome = "wait_advance"
+                            break
+                        }
+                        if (NativeAudio.pollWait(waitBuf)) {
+                            val seq = waitBuf[6]
+                            if (seq != lastSeq) {
+                                lastSeq = seq
+                                val matched = waitBuf[0] > 0.5f
+                                val heard = waitBuf[1] > 0.5f
+                                val detMidi = waitBuf[2].toInt()
+                                val cents = waitBuf[3]
+                                val missPc = waitBuf[4].toInt()
+                                val extraPc = waitBuf[5].toInt()
+                                if (matched) {
+                                    recordJudgement(Judgement(Kind.HIT, Grade.PERFECT, idx, 0f, tt[idx].toFloat(), detMidi, cents, 1f, -1, -1))
+                                    waitDoneOutcome = "wait_advance"
+                                    break
+                                } else if (heard) {
+                                    waitHint = waitMismatchHint(targetEvent, detMidi, missPc, extraPc)
+                                }
+                            }
+                        }
+                    }
+                    waitingIndex = null
+                    waitHint = null
+                    if (waitDoneOutcome == "wait_advance") {
+                        val nextIdx = idx + 1
+                        if (curLoop != null && nextIdx >= endIdx) { outcome = "loop"; break }
+                        if (nextIdx >= song.events.size) { outcome = "end"; break }
+                        waitResumeNextIdx = nextIdx
+                        outcome = "wait_resume"
+                        break
+                    } else {
+                        outcome = waitDoneOutcome ?: "pause"
+                        break
+                    }
+                }
+            }
+
             outcome = when {
                 pauseRequested -> "pause"
                 restartAt != null -> "tempo"
-                loopEnd != null && songTime > loopEnd + 0.25 -> "loop"
+                loopEnd != null && songTime > loopEnd + 0.45 -> "loop"
                 songTime > end -> "end"
                 else -> continue
             }
             break
         }
-        val fin = FloatArray(4096 * Judgement.FLOATS)
-        val stoppedAt = songTime
-        apply(Judgement.unpack(fin, NativeAudio.finishPlay(fin)), if (outcome == "end" || outcome == "loop") Double.MAX_VALUE else stoppedAt)
+
+        if (outcome != "wait_resume") {
+            val fin = FloatArray(4096 * Judgement.FLOATS)
+            val stoppedAt = songTime
+            apply(Judgement.unpack(fin, NativeAudio.finishPlay(fin)), if (outcome == "end" || outcome == "loop") Double.MAX_VALUE else stoppedAt)
+        }
         NativeAudio.stopAll()
+
         when (outcome) {
             "end" -> finishRun(completed = true)
-            "loop" -> { practice = true; playFrom(loop!!.start, countIn = maxOf(2, barEvery / 2)) }
-            "tempo" -> playFrom(restartAt!!)
+            "wait_resume" -> {
+                val nextIdx = waitResumeNextIdx ?: segEnd
+                val prevT = song.events[(nextIdx - 1).coerceAtLeast(0)].t
+                playFrom(prevT, countIn = 0, fromOverride = nextIdx)
+            }
+            "loop" -> {
+                val activeLoop = loop
+                if (activeLoop == null) {
+                    finishRun(completed = false)
+                } else {
+                    practice = true
+                    var nextSpeed = speed
+                    // Optional Auto Speed-Up: only when user explicitly toggled it ON, and only on clean loops (>= 85%).
+                    if (autoSpeedUp && speed < 0.995f && endIdx > base0) {
+                        val count = endIdx - base0
+                        val hits = (base0 until endIdx).count { judged[it]?.kind == Kind.HIT }
+                        val acc = hits.toFloat() / count
+                        if (acc >= 0.85f) {
+                            nextSpeed = (((speed + 0.05f) * 20f).roundToInt() / 20f).coerceAtMost(1f)
+                            showToast("Clean loop (${(acc * 100).roundToInt()}%)! Speeding up to ${(nextSpeed * 100).roundToInt()}%", MuColors.primary)
+                        }
+                    }
+                    // Clear judged status inside the loop range so notes light up fresh on the next pass
+                    for (idx in base0 until endIdx) judged.remove(idx)
+                    playFrom(activeLoop.start, countIn = maxOf(2, barEvery / 2), useSpeed = nextSpeed)
+                }
+            }
+            "tempo" -> {
+                val targetPos = restartAt ?: (maxOf(songTime, runStart) * sp).coerceIn(0.0, song.endTime)
+                val targetSpeed = pendingSpeed ?: speed
+                playFrom(targetPos, countIn = maxOf(2, barEvery / 2), useSpeed = targetSpeed)
+            }
             else -> {
                 val cont = continueAfterSeek
                 continueAfterSeek = false
-                pos = seekTo ?: (maxOf(stoppedAt, runStart) * sp).coerceIn(0.0, song.endTime)
+                pos = seekTo ?: (maxOf(songTime, runStart) * sp).coerceIn(0.0, song.endTime)
                 songTime = pos / speed
                 seekTo = null
                 if (cont) playFrom(pos, countIn = 1) else phase = Phase.PAUSED
@@ -337,16 +554,30 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
     when (phase) {
         Phase.SETUP -> MuScreen {
-            Setup(song, versions, versionIdx, { versionIdx = it }, versions.map { progress.best(it.progressKey(songId)) }, speed, { speed = it }, clickThrough, { clickThrough = it }, ready, error,
-                speakerTip = clickThrough && route == AudioRoute.SPEAKER && bandMode == BandMode.OFF && guideMode == GuideMode.OFF, calibrated = calibrated, routeLabel = route.label,
-                onBack = onBack, onCalibrate = onCalibrate, onStart = { resetStats(); practice = false; loop = null; pos = 0.0; playFrom(0.0) }, preparing = preparing,
+            Setup(
+                song = song, versions = versions, selected = versionIdx, onSelect = { versionIdx = it },
+                bests = versions.map { progress.best(it.progressKey(songId)) },
+                speed = speed, onSpeed = { speed = it },
+                clickThrough = clickThrough, onClick = { clickThrough = it },
+                waitMode = waitMode, onWaitMode = { waitMode = it },
+                autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
+                ready = ready, error = error,
+                speakerTip = clickThrough && route == AudioRoute.SPEAKER && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
+                calibrated = calibrated, routeLabel = route.label,
+                onBack = onBack, onCalibrate = onCalibrate,
+                onStart = {
+                    resetStats(); practice = false; loop = null; pos = 0.0
+                    playFrom(0.0)
+                },
+                preparing = preparing,
                 backing = {
                     BackingCard(bandMode, { bandMode = it; bprefs.set(songId, band = it) }, guideMode, { guideMode = it; bprefs.set(songId, guide = it) },
                         bandVol, { bandVol = it; bprefs.set(songId, volume = it) }, recName, { picker.launch(arrayOf("audio/*")) },
                         recStart, { recStart = it; bprefs.set(songId, recStart = it) }, hasParts = base.backing?.parts?.isNotEmpty() == true,
                         speaker = route == AudioRoute.SPEAKER, error = backingError)
                 },
-                overview = { SongMinimap(song, times, -1.0, song.endTime / speed, emptyMap(), it) }) { mod ->
+                overview = { SongMinimap(song, times, -1.0, song.endTime / speed, emptyMap(), it) },
+            ) { mod ->
                 Box(mod) {
                     AirBackground(0, 0f, 0.0, Modifier.matchParentSize())
                     Highway(song, speed.toDouble(), times, beats, barEvery, (times.firstOrNull() ?: 0.0) - 0.15, emptyMap(), Modifier.matchParentSize())
@@ -358,8 +589,26 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             LockLandscape()
             val paused = phase == Phase.PAUSED
             val shown = if (paused) pos / speed else songTime
-            val mistakes = all.count { it.kind == Kind.MISS || it.kind == Kind.WRONG }
-            Playing(song, speed, { changeSpeed(it) }, shown, runStart, paused, preparing, score, streak, mistakes, struggle,
+            // Deduplicated live HUD score & mistakes so looping never inflates numbers
+            val liveScore = judged.values.sumOf { points(it) }
+            val liveMistakes = judged.values.count { it.kind == Kind.MISS || it.kind == Kind.WRONG }
+            val nowMs = System.currentTimeMillis()
+            val activeToast = statusToast?.takeIf { nowMs < statusToastUntilMs }
+            val liveBanner: Pair<String, Color>? = when {
+                activeToast != null -> activeToast
+                waitingIndex != null && waitHint != null -> (waitHint!! to MuColors.cyan)
+                last != null && nowMs - lastWallMs < 1800L -> {
+                    val lj = last!!
+                    feedback(lj, song.events.getOrNull(lj.index)?.notes?.map { it.midi }) to judgementColor(lj)
+                }
+                else -> null
+            }
+            Playing(
+                song = song, speed = pendingSpeed ?: speed, onSpeed = { changeSpeed(it) },
+                songTime = shown, runStart = runStart, paused = paused, preparing = preparing,
+                score = liveScore, streak = streak, mistakes = liveMistakes, struggle = struggle,
+                waitMode = waitMode, isWaiting = waitingIndex != null, onSkipWait = { skipRequested = true },
+                liveFeedback = liveBanner,
                 onPause = { if (phase == Phase.PLAYING) pauseRequested = true },
                 minimap = {
                     ScrubMinimap(song, times, shown, song.endTime / speed, judged, loop?.let { l -> l.start / speed..l.endInclusive / speed },
@@ -380,23 +629,51 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         modifier = it)
                 },
                 pausePanel = {
-                    PausePanel(song, pos, speed, { changeSpeed(it) }, loop, { l -> loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
+                    PausePanel(
+                        song = song, pos = pos, speed = speed, onSpeed = { changeSpeed(it) },
+                        waitMode = waitMode, onWaitMode = { waitMode = it; if (it) practice = true },
+                        autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
+                        loop = loop, onLoop = { l -> loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
                         onResume = { playFrom(pos) },
-                        onRestart = { resetStats(); practice = loop != null; pos = loop?.start ?: 0.0; playFrom(pos) },
-                        onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing)
-                }) {
-                Highway(song, speed.toDouble(), times, beats, barEvery, shown, judged, it)
+                        onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
+                        onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing,
+                    )
+                },
+            ) {
+                Highway(song, speed.toDouble(), times, beats, barEvery, shown, judged, it, waitingIndex = waitingIndex)
             }
         }
         Phase.RESULTS -> MuScreen { Results(summary, finished, practice, newBest, onRetry = { phase = Phase.SETUP }, onBack = onBack) }
     }
 }
 
+private fun waitPrompt(e: SongEvent): String = if (e.isChord) {
+    "Play ${Difficulty.chordSymbol(e.chord ?: Difficulty.chordName(e))}"
+} else {
+    val n = e.notes.first()
+    "Play ${Notes.midiName(n.midi)} (string ${n.string}, fret ${n.fret})"
+}
+
+private fun waitMismatchHint(e: SongEvent, detMidi: Int, missPc: Int, extraPc: Int): String = if (e.isChord) {
+    val name = Difficulty.chordSymbol(e.chord ?: Difficulty.chordName(e))
+    val parts = buildList {
+        if (missPc >= 0) add("missing ${Notes.pcName(missPc)}")
+        if (extraPc >= 0) add("extra ${Notes.pcName(extraPc)}")
+    }
+    if (parts.isNotEmpty()) "$name · ${parts.joinToString(", ")}" else "Strum $name cleanly"
+} else {
+    val want = e.notes.first().midi
+    if (detMidi >= 0) "Heard ${Notes.midiName(detMidi)} · want ${Notes.midiName(want)}"
+    else "Play ${Notes.midiName(want)}"
+}
+
 // ---------------------------------------------------------------- setup
 
 @Composable
 private fun Setup(
-    song: Song, versions: List<Version>, selected: Int, onSelect: (Int) -> Unit, bests: List<ProgressStore.Best?>, speed: Float, onSpeed: (Float) -> Unit, clickThrough: Boolean, onClick: (Boolean) -> Unit,
+    song: Song, versions: List<Version>, selected: Int, onSelect: (Int) -> Unit, bests: List<ProgressStore.Best?>,
+    speed: Float, onSpeed: (Float) -> Unit, clickThrough: Boolean, onClick: (Boolean) -> Unit,
+    waitMode: Boolean, onWaitMode: (Boolean) -> Unit, autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     ready: Boolean, error: String?, speakerTip: Boolean, calibrated: Boolean, routeLabel: String,
     onBack: () -> Unit, onCalibrate: () -> Unit, onStart: () -> Unit, preparing: String?, backing: @Composable () -> Unit,
     overview: @Composable (Modifier) -> Unit,
@@ -417,7 +694,21 @@ private fun Setup(
                     Pill("${song.events.size} notes")
                     bests[selected]?.let { Pill("Best ${it.pct}%", MuColors.star, MuColors.star.copy(alpha = 0.14f)) }
                 }
+                if (song.requiresSetupNote) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (song.capo > 0) Pill("Capo fret ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.18f))
+                        if (!song.isStandardTuning) Pill("Tuning: ${song.tuningLabel}", MuColors.orange, MuColors.orange.copy(alpha = 0.18f))
+                    }
+                }
             }
+        }
+        if (song.requiresSetupNote) {
+            val parts = buildList {
+                if (song.capo > 0) add("Place a capo on fret ${song.capo}")
+                if (!song.isStandardTuning) add("Tune to ${song.tuningLabel} (${song.stringLabels().reversed().joinToString(" ")})")
+            }
+            Banner(parts.joinToString(" · ") + ". Pitch scoring expects this setup.", if (song.capo > 0) MuColors.cyan else MuColors.orange)
         }
         VersionPicker(versions, selected, bests, onSelect)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -450,9 +741,29 @@ private fun Setup(
             }
         }
         MuCard(Modifier.fillMaxWidth()) {
+            Text("PRACTICE OPTIONS", style = OverlineStyle)
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(MuColors.cyan) { WaveGlyph(Modifier.size(22.dp), Color.White) }
-                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Wait Mode", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
+                    Text("Pauses at each note or chord until you play it", color = MuColors.textMuted, fontSize = 13.sp)
+                }
+                Switch(checked = waitMode, onCheckedChange = onWaitMode, colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.cyan, checkedBorderColor = Color.Transparent,
+                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auto speed-up in loops", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
+                    Text("Optional: +5% tempo after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 13.sp)
+                }
+                Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
+                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Metronome", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
                     Text("Clicks through the song · count-in is always on", color = MuColors.textMuted, fontSize = 13.sp)
@@ -620,21 +931,22 @@ private fun IconBadge(color: Color, content: @Composable () -> Unit) {
 
 // ---------------------------------------------------------------- playing
 
-private val ComboSteps = intArrayOf(0, 4, 10, 20, 35)
+private val StreakSteps = intArrayOf(0, 5, 10, 20, 35)
 
-/** 1x..5x from the current hit streak, plus how full the bar toward the next tier is. */
-private fun comboTier(streak: Int): Pair<Int, Float> {
+/** Progress toward the next streak milestone (honest streak indicator — no fake multiplier). */
+private fun streakFill(streak: Int): Float {
     var tier = 0
-    for (i in ComboSteps.indices) if (streak >= ComboSteps[i]) tier = i
-    val fill = if (tier >= ComboSteps.lastIndex) 1f
-    else (streak - ComboSteps[tier]).toFloat() / (ComboSteps[tier + 1] - ComboSteps[tier])
-    return (tier + 1) to fill.coerceIn(0f, 1f)
+    for (i in StreakSteps.indices) if (streak >= StreakSteps[i]) tier = i
+    if (tier >= StreakSteps.lastIndex) return 1f
+    return ((streak - StreakSteps[tier]).toFloat() / (StreakSteps[tier + 1] - StreakSteps[tier])).coerceIn(0f, 1f)
 }
 
 @Composable
 private fun Playing(
     song: Song, speed: Float, onSpeed: (Float) -> Unit, songTime: Double, runStart: Double, paused: Boolean, preparing: String?,
     score: Int, streak: Int, mistakes: Int, struggle: Float,
+    waitMode: Boolean, isWaiting: Boolean, onSkipWait: () -> Unit,
+    liveFeedback: Pair<String, Color>?,
     onPause: () -> Unit, minimap: @Composable (Modifier) -> Unit, pausePanel: @Composable () -> Unit,
     highway: @Composable (Modifier) -> Unit,
 ) {
@@ -643,10 +955,11 @@ private fun Playing(
         AirBackground(streak, struggle, songTime, Modifier.matchParentSize())
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                // Tap anywhere on the highway to pause (kept per user preference)
                 Box(Modifier.fillMaxSize().pointerInput(paused) { if (!paused) detectTapGestures { onPause() } }) {
                     highway(Modifier.fillMaxSize())
                 }
-                if (!paused && preparing == null && songTime < runStart) CountIn(song, speed, runStart - songTime)
+                if (!paused && preparing == null && !isWaiting && songTime < runStart) CountIn(song, speed, runStart - songTime)
                 if (preparing != null && !paused) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 3.dp)
@@ -654,20 +967,60 @@ private fun Playing(
                         Text(preparing, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
-                ComboBadge(
-                    streak,
+                // Top-left: Streak badge + optional Wait / Capo pills
+                Row(
                     Modifier.align(Alignment.TopStart)
                         .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
                         .padding(start = 12.dp, top = 8.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StreakBadge(streak)
+                    if (waitMode) Pill("WAIT", MuColors.cyan, Color(0xCC121418))
+                    if (song.capo > 0) Pill("CAPO ${song.capo}", Color(0xFFE7FF8A), Color(0xCC121418))
+                }
+                // Top-center: Real-time live feedback pill (timing, wrong note, missing/extra chord note, Wait Mode prompt + Skip)
+                if (!paused && liveFeedback != null && (isWaiting || songTime >= runStart - 0.1)) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter)
+                            .windowInsetsPadding(safe.only(WindowInsetsSides.Top))
+                            .padding(top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(Color(0xDD121418))
+                                .border(1.5.dp, liveFeedback.second.copy(alpha = 0.85f), RoundedCornerShape(50))
+                                .padding(horizontal = 16.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(liveFeedback.second))
+                            Spacer(Modifier.width(8.dp))
+                            Text(liveFeedback.first, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (isWaiting) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(Color(0xDD242830))
+                                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                    .clickable(onClick = onSkipWait)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text("SKIP", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 0.8.sp)
+                            }
+                        }
+                    }
+                }
+                // Top-right: Live tempo slider + labeled score/mistakes readout
                 Row(
                     Modifier.align(Alignment.TopEnd)
                         .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                        .padding(end = 12.dp, top = 4.dp),
+                        .padding(end = 12.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TempoSlider(speed, onSpeed)
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     ScoreReadout(score, mistakes)
                 }
             }
@@ -688,16 +1041,17 @@ private fun Playing(
 }
 
 @Composable
-private fun ComboBadge(streak: Int, modifier: Modifier = Modifier) {
-    val (mult, fill) = comboTier(streak)
+private fun StreakBadge(streak: Int, modifier: Modifier = Modifier) {
+    val fill = streakFill(streak)
     Column(
-        modifier.width(64.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF3C4C26)).padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier.width(74.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xDD232E17)).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("${mult}x", color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
+        Text("$streak", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
+        Text("STREAK", color = Color(0xFFC6EE78), fontWeight = FontWeight.ExtraBold, fontSize = 8.sp, letterSpacing = 1.sp)
         Spacer(Modifier.height(3.dp))
-        Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF243018))) {
-            if (fill > 0f) Box(Modifier.fillMaxWidth(fill).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC6EE78)))
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Color(0xFF151E0D))) {
+            if (fill > 0f) Box(Modifier.fillMaxWidth(fill).height(4.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC6EE78)))
         }
     }
 }
@@ -721,7 +1075,7 @@ private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Canvas(
-            Modifier.width(150.dp).height(36.dp).pointerInput(Unit) {
+            Modifier.width(136.dp).height(36.dp).pointerInput(Unit) {
                 fun at(x: Float): Float {
                     val pad = 12.dp.toPx()
                     val t = ((x - pad) / (size.width - pad * 2f)).coerceIn(0f, 1f)
@@ -770,8 +1124,14 @@ private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit) {
 private fun ScoreReadout(score: Int, mistakes: Int, modifier: Modifier = Modifier) {
     val shadow = Shadow(Color.Black.copy(alpha = 0.28f), Offset(0f, 1f), 3f)
     Column(modifier, horizontalAlignment = Alignment.End) {
-        Text(score.toString(), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, style = TextStyle(shadow = shadow))
-        Text(mistakes.toString(), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, style = TextStyle(shadow = shadow))
+        Text("%,d".format(score), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black, style = TextStyle(shadow = shadow))
+        Text(
+            if (mistakes == 0) "0 misses" else "$mistakes miss${if (mistakes == 1) "" else "es"}",
+            color = if (mistakes == 0) Color.White.copy(alpha = 0.85f) else Color(0xFFFFD6DC),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(shadow = shadow),
+        )
     }
 }
 

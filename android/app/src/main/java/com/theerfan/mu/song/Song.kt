@@ -28,9 +28,32 @@ data class Song(
     val stringCount: Int get() = tuning.size
     val endTime: Double get() = maxOf(duration ?: 0.0, events.maxOfOrNull { it.t + it.dur } ?: 0.0)
     val chordCount: Int get() = events.count { it.isChord }
+    val isStandardTuning: Boolean get() = tuning == STANDARD_TUNING
+    val requiresSetupNote: Boolean get() = capo > 0 || !isStandardTuning
+
+    /** Human-readable tuning name (e.g. "Standard", "Drop D", "E♭ Standard", or note names low→high). */
+    val tuningLabel: String get() = KNOWN_TUNINGS[tuning] ?: tuning.joinToString(" ") { PC[((it % 12) + 12) % 12] }
+
+    /** String labels top-to-bottom (string 1 = highest string .. string N = lowest string), matching tab order. */
+    fun stringLabels(): List<String> = tuning.reversed().mapIndexed { idx, midi ->
+        val name = PC[((midi % 12) + 12) % 12]
+        if (idx == 0 && midi >= 64) name.lowercase() else name
+    }
 
     companion object {
         val STANDARD_TUNING = listOf(40, 45, 50, 55, 59, 64)
+        private val PC = arrayOf("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+        private val KNOWN_TUNINGS = mapOf(
+            listOf(40, 45, 50, 55, 59, 64) to "Standard",
+            listOf(38, 45, 50, 55, 59, 64) to "Drop D",
+            listOf(39, 44, 49, 54, 58, 63) to "E♭ Standard",
+            listOf(38, 43, 48, 53, 57, 62) to "D Standard",
+            listOf(36, 43, 48, 53, 57, 62) to "Drop C",
+            listOf(38, 45, 50, 55, 57, 62) to "DADGAD",
+            listOf(38, 43, 50, 55, 59, 62) to "Open G",
+            listOf(38, 45, 50, 54, 57, 62) to "Open D",
+            listOf(40, 47, 52, 56, 59, 64) to "Open E",
+        )
     }
 }
 

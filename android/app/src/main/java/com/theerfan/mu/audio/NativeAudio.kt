@@ -15,13 +15,17 @@ object NativeAudio {
     external fun startTuner()
     /** out = [freqHz, confidence, levelDb, voiced]; returns false if not in tuner mode. */
     external fun tuner(out: FloatArray): Boolean
+    /** Wait Mode: stops clicks/backing and listens for the target note/chord. */
+    external fun startWait(midis: IntArray, requireAttack: Boolean)
+    /** out = [matched, heardAttempt, detMidi, cents, missingPc, extraPc, seq]; returns false if not in wait mode. */
+    external fun pollWait(out: FloatArray): Boolean
     /** Clicks at song times (song time 0 = now + leadIn); collect = record mic onsets for calibration. */
     external fun startClicks(times: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, collect: Boolean)
     external fun onsets(out: DoubleArray): Int
     /** [ok, offsetMs, spreadMs, used, total] */
     external fun robustOffset(detected: DoubleArray, refs: DoubleArray, maxDistSec: Double): FloatArray
     external fun loadSong(times: DoubleArray, counts: IntArray, midis: IntArray)
-    external fun startPlay(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float): Boolean
+    external fun startPlay(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double = -100.0): Boolean
     /** Fills out with up to out.size/10 judgements (see play.Judgement.unpack); returns the count. */
     external fun poll(out: FloatArray): Int
     external fun finishPlay(out: FloatArray): Int

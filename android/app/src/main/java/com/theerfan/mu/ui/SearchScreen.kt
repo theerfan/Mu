@@ -12,19 +12,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +60,7 @@ import com.theerfan.mu.online.OnlineSong
 import com.theerfan.mu.online.SongsterrApi
 import com.theerfan.mu.song.SongRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -80,12 +86,14 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
     var pickTrack by remember { mutableStateOf<OnlineSong.Songsterr?>(null) }
     var downloading by remember { mutableStateOf<String?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
     fun search() {
         val q = query.trim(); if (q.isEmpty()) return
+        searchJob?.cancel()
         keyboard?.hide(); searching = true; errors = emptyList()
-        scope.launch {
+        searchJob = scope.launch {
             val (found, errs) = withContext(Dispatchers.IO) {
                 coroutineScope {
                     val ss = async { if (Source.SONGSTERR in sources) runCatching { SongsterrApi.search(q) } else Result.success(emptyList()) }
@@ -114,7 +122,8 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
             TextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
                 placeholder = { Text("Song, artist or composer", color = MuColors.textMuted) },
-                leadingIcon = { Icon(Icons.Filled.Search, null, tint = MuColors.textDim) },
+                leadingIcon = { IconButton(onClick = { search() }) { Icon(Icons.Filled.Search, "Search", tint = MuColors.textDim) } },
+                trailingIcon = if (query.isNotEmpty()) { { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear", tint = MuColors.textMuted) } } } else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { search() }),
                 shape = RoundedCornerShape(18.dp),
                 colors = TextFieldDefaults.colors(
@@ -162,7 +171,7 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
             onDismissRequest = { pickTrack = null }, containerColor = MuColors.surfaceHi, shape = RoundedCornerShape(28.dp),
             title = { Text("Which part do you play?", fontWeight = FontWeight.ExtraBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("The other instruments become your backing band.", color = MuColors.textDim, fontSize = 13.sp)
                     for ((i, t) in guitars.withIndex()) Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x14FFFFFF))

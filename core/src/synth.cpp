@@ -12,19 +12,31 @@ struct Lcg {
   float next() { s = s * 1664525u + 1013904223u; return (float)(s >> 8) / 8388608.f - 1.f; }  // [-1, 1)
 };
 
-// Karplus-Strong string: noise burst through a damped averaging delay line. `bright` 0..1 shapes the pick.
+// Karplus-Strong string with first-order allpass fractional delay (exact tuning even on high frets).
+// `bright` 0..1 shapes the pick.
 void ksString(float* out, long long len, long long start, int sr, double hz, double dur, float amp, float bright, float damp, Lcg& rng) {
-  const int N = std::max(2, (int)std::lround(sr / hz));
+  if (hz <= 10.0 || sr <= 0) return;
+  const double P = sr / hz - 0.5;  // averaging lowpass adds 0.5 sample delay
+  const int N = std::max(2, (int)std::floor(P - 0.1));
+  const double fr = std::max(0.0, P - N);
+  const double C = (1.0 - fr) / (1.0 + fr);
   std::vector<float> line(N);
   float lp = 0;
   for (auto& v : line) { lp = bright * rng.next() + (1 - bright) * lp; v = lp; }
   const long long ring = (long long)((dur + 0.35) * sr);   // let it ring a little past its written length
   const long long fadeFrom = (long long)(dur * sr);
-  float prev = 0; int idx = 0;
+  float prev = 0, apX = 0, apY = 0;
+  int idx = 0;
   for (long long i = 0; i < ring && start + i < len; ++i) {
-    if (start + i < 0) { idx = (idx + 1) % N; continue; }
     const float cur = line[idx];
-    line[idx] = damp * 0.5f * (cur + prev); prev = cur; idx = (idx + 1) % N;
+    const float avg = damp * 0.5f * (cur + prev);
+    prev = cur;
+    const float y = (float)(C * avg + apX - C * apY);
+    apX = avg;
+    apY = y;
+    line[idx] = y;
+    idx = (idx + 1) % N;
+    if (start + i < 0) continue;
     float env = i < fadeFrom ? 1.f : 1.f - (float)(i - fadeFrom) / (float)(ring - fadeFrom);
     out[start + i] += amp * env * cur;
   }
@@ -101,7 +113,7 @@ std::vector<int16_t> toInt16(const std::vector<float>& x, float peak) {
 }
 
 std::vector<float> resampleLinear(const float* in, long long n, double fromSr, double toSr) {
-  if (n <= 0) return {};
+  if (n <= 0 || fromSr <= 0.0 || toSr <= 0.0) return {};
   if (std::fabs(fromSr - toSr) < 0.5) return std::vector<float>(in, in + n);
   const double step = fromSr / toSr;
   const long long m = (long long)std::floor((n - 1) / step) + 1;
@@ -114,7 +126,7 @@ std::vector<float> resampleLinear(const float* in, long long n, double fromSr, d
 }
 
 std::vector<float> timeStretch(const float* in, long long n, int sr, double speed) {
-  if (n <= 0) return {};
+  if (n <= 0 || sr <= 0 || speed <= 0.05) return {};
   if (std::fabs(speed - 1.0) < 1e-3) return std::vector<float>(in, in + n);
   // WSOLA: Hann frames of 40 ms at 50 % overlap; each next input frame is searched (±10 ms) for the best match
   // with the natural continuation of the previous one, so periodic sound joins without phasing.

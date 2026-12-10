@@ -5,6 +5,25 @@ namespace mu {
 namespace {
 int pow2Ceil(double v) { int n = 1; while (n < v) n <<= 1; return n; }
 int onsetFrame(int sr) { return std::max(1024, pow2Ceil(sr * 0.023)); }
+
+void extractChordFeedback(const gdsp::ChordVerifier& cv, const gdsp::ChordMatch& m, int32_t& missingPc, int32_t& extraPc) {
+  if (!cv.strict) return;
+  const float shift = cv.strictSnrAdapt * (std::min(m.snrDb, cv.strictSnrMaxDb) - cv.strictSnrRefDb);
+  if (m.missSalDb < 98.f && m.missSalDb < cv.missCenterDb + shift) missingPc = m.weakestPc;
+  const float exThr = cv.extraCenterDb + shift;
+  if (m.extraSalDb > -98.f && m.extraSalDb > exThr) {
+    // Feedback names the note, not one of its overtones: among the pitch classes that stand out, prefer
+    // the one whose 3rd/5th/7th harmonics (+7/+4/+10 semitones) explain the others.
+    int best = m.extraPc, bestCount = -1;
+    for (int pc = 0; pc < 12; ++pc) {
+      if (!(m.pcSalDb[pc] > exThr)) continue;
+      int c = 0;
+      for (int o : {7, 4, 10}) if (m.pcSalDb[(pc + o) % 12] > exThr) ++c;
+      if (c > bestCount || (c == bestCount && m.pcSalDb[pc] > m.pcSalDb[best])) { bestCount = c; best = pc; }
+    }
+    extraPc = best;
+  }
+}
 }  // namespace
 
 const char* pitchClassName(int pc) {
@@ -61,11 +80,23 @@ int PlayAnalyzer::process(const float* x, int n, double t0, Judgement* out, int 
       }
     }
   }
-  // Judge onsets whose analysis window is complete. The window runs to the next onset (max 0.6 s); with no
-  // next onset yet, wait for the detector's latency too so a following onset isn't missed.
-  const long long maxWin = (long long)(0.8 * sr_), detLatency = 2LL * onsetFrame(sr_);
+  // Judge onsets whose analysis window is complete. Single notes (and extras) only need enough audio for
+  // 3 overlapping YIN frames (~210 ms), keeping live feedback snappy; chords use up to 0.8 s (cut at next onset).
+  const long long chordWin = (long long)(0.8 * sr_);
+  const long long singleWin = std::min(chordWin, (long long)(0.04 * sr_) + 2LL * yin_.windowSize());
+  const long long detLatency = 2LL * onsetFrame(sr_);
+  auto candidateIsChord = [&](double t) {
+    const double ok = windows.ok;
+    int lo = (int)(std::lower_bound(ev_.begin(), ev_.begin() + nEv_, t - ok,
+                                    [](const ExpectedEvent& e, double v) { return e.t < v; }) - ev_.begin());
+    int best = -1; double bestD = 1e9;
+    for (int k = lo; k < nEv_ && ev_[k].t <= t + ok; ++k)
+      if (!matched_[k] && std::fabs(ev_[k].t - t) < bestD) { bestD = std::fabs(ev_[k].t - t); best = k; }
+    return best >= 0 && ev_[best].n >= 2;
+  };
   while (nPend_ > 0) {
     const Pending p = pend_[0];
+    const long long maxWin = candidateIsChord(p.t) ? chordWin : singleWin;
     long long end = p.idx + maxWin;
     bool ready;
     if (nPend_ > 1) { end = std::min(end, pend_[1].idx); ready = total_ >= end; }
@@ -121,23 +152,7 @@ int PlayAnalyzer::judgeOnset(const Pending& p, long long end, Judgement* out, in
     if (m.match) j.kind = Kind::Hit;
     else {
       j.kind = Kind::Wrong;
-      if (cv_.strict) {
-        const float shift = cv_.strictSnrAdapt * (std::min(m.snrDb, cv_.strictSnrMaxDb) - cv_.strictSnrRefDb);
-        if (m.missSalDb < 98.f && m.missSalDb < cv_.missCenterDb + shift) j.missingPc = m.weakestPc;
-        const float exThr = cv_.extraCenterDb + shift;
-        if (m.extraSalDb > -98.f && m.extraSalDb > exThr) {
-          // Feedback names the note, not one of its overtones: among the pitch classes that stand out, prefer
-          // the one whose 3rd/5th/7th harmonics (+7/+4/+10 semitones) explain the others.
-          int best = m.extraPc, bestCount = -1;
-          for (int pc = 0; pc < 12; ++pc) {
-            if (!(m.pcSalDb[pc] > exThr)) continue;
-            int c = 0;
-            for (int o : {7, 4, 10}) if (m.pcSalDb[(pc + o) % 12] > exThr) ++c;
-            if (c > bestCount || (c == bestCount && m.pcSalDb[pc] > m.pcSalDb[best])) { bestCount = c; best = pc; }
-          }
-          j.extraPc = best;
-        }
-      }
+      extractChordFeedback(cv_, m, j.missingPc, j.extraPc);
     }
   }
   out[0] = j; return 1;
@@ -186,6 +201,123 @@ bool Tuner::feed(const float* x, int n, gdsp::PitchResult& res, float& rmsDb) {
     } else if (sinceLast_ == hop_) sinceLast_ = 0;
   }
   return got;
+}
+
+// ---------------- WaitDetector ----------------
+WaitDetector::WaitDetector(int sr)
+    : sr_(sr),
+      yinW_(pow2Ceil(sr * 0.045)),
+      yinHop_(pow2Ceil(sr * 0.045) / 4),
+      odHop_(onsetFrame(sr) / 4),
+      yin_(sr, pow2Ceil(sr * 0.045), 70.f, 1400.f),
+      od_(sr, onsetFrame(sr), onsetFrame(sr) / 4),
+      cv_(sr, (int)(0.6 * sr)) {
+  const int histLen = pow2Ceil(sr * 1.5);
+  hist_.assign(histLen, 0.f);
+  histMask_ = histLen - 1;
+  seg_.assign((size_t)(0.6 * sr) + 16, 0.f);
+  hopBuf_.assign(odHop_, 0.f);
+}
+
+void WaitDetector::setTarget(const int* midis, int n, bool requireAttack) {
+  nTarget_ = std::min(std::max(0, n), kMaxNotesPerEvent);
+  for (int i = 0; i < nTarget_; ++i) target_[i] = midis[i];
+  requireAttack_ = requireAttack;
+  sawAttack_ = !requireAttack;
+  wasQuiet_ = false;
+  hitStreak_ = 0;
+  sinceEval_ = 0;
+  lastOnset_ = -1000000;
+  hopFill_ = 0;
+}
+
+bool WaitDetector::feed(const float* x, int n, WaitStatus& out) {
+  if (nTarget_ <= 0 || n <= 0) return false;
+  bool updated = false;
+  const int chordEvalHop = std::max(1, (int)(0.16 * sr_));
+  const int chordWin = std::min((int)(0.40 * sr_), (int)seg_.size());
+  const int rmsWin = std::min(yinW_, (int)hist_.size());
+  for (int i = 0; i < n; ++i) {
+    hist_[(size_t)(total_ & histMask_)] = x[i];
+    ++total_;
+    ++sinceEval_;
+    hopBuf_[hopFill_++] = x[i];
+    if (hopFill_ == odHop_) {
+      hopFill_ = 0;
+      long long on;
+      if (od_.processHop(hopBuf_.data(), on)) {
+        lastOnset_ = total_;
+        sawAttack_ = true;
+      }
+    }
+    if (nTarget_ == 1) {
+      if (sinceEval_ >= yinHop_ && total_ >= yinW_) {
+        sinceEval_ = 0;
+        double e = 0;
+        for (int k = 0; k < yinW_; ++k) {
+          float v = hist_[(size_t)((total_ - yinW_ + k) & histMask_)];
+          seg_[k] = v;
+          e += (double)v * v;
+        }
+        const float rmsDb = (float)(10.0 * std::log10(e / yinW_ + 1e-12));
+        if (rmsDb < -50.f) {
+          hitStreak_ = 0;
+          wasQuiet_ = true;
+          continue;
+        }
+        if (requireAttack_ && !sawAttack_) {
+          if (wasQuiet_ && rmsDb > -42.f) sawAttack_ = true;
+          else continue;
+        }
+        const gdsp::PitchResult p = yin_.process(seg_.data());
+        if (!p.voiced || p.freqHz <= 0.f) { hitStreak_ = 0; continue; }
+        const float m = gdsp::freqToMidi(p.freqHz);
+        const int dm = (int)std::lround(m);
+        WaitStatus st;
+        st.heardAttempt = true;
+        st.detMidi = dm;
+        st.cents = (m - dm) * 100.f;
+        if (dm == target_[0]) {
+          ++hitStreak_;
+          if (hitStreak_ >= 2) st.matched = true;
+        } else {
+          hitStreak_ = 0;
+        }
+        out = st;
+        updated = true;
+        if (st.matched) return true;
+      }
+    } else {
+      // Chord wait: evaluate periodically once enough post-attack audio is buffered (or on sustained loud strum)
+      const bool postOnsetReady = lastOnset_ > 0 && (total_ - lastOnset_) >= (long long)(0.22 * sr_);
+      if (sinceEval_ >= chordEvalHop && total_ >= chordWin) {
+        sinceEval_ = 0;
+        double e = 0;
+        for (int k = 0; k < rmsWin; ++k) {
+          float v = hist_[(size_t)((total_ - rmsWin + k) & histMask_)];
+          e += (double)v * v;
+        }
+        const float rmsDb = (float)(10.0 * std::log10(e / rmsWin + 1e-12));
+        if (rmsDb < -46.f) { wasQuiet_ = true; continue; }
+        if (requireAttack_ && !sawAttack_) {
+          if (wasQuiet_ && rmsDb > -38.f) sawAttack_ = true;
+          else continue;
+        }
+        if (lastOnset_ > 0 && !postOnsetReady) continue;  // wait 220 ms after fresh strum attack to skip pick transient
+        for (int k = 0; k < chordWin; ++k) seg_[k] = hist_[(size_t)((total_ - chordWin + k) & histMask_)];
+        gdsp::ChordMatch cm = cv_.verify(seg_.data(), chordWin, target_, nTarget_, nullptr, 0);
+        WaitStatus st;
+        st.heardAttempt = true;
+        st.chordScore = cm.score;
+        if (cm.match) st.matched = true;
+        else extractChordFeedback(cv_, cm, st.missingPc, st.extraPc);
+        out = st;
+        updated = true;
+        if (st.matched) return true;
+      }
+    }
+  }
+  return updated;
 }
 
 // ---------------- OnsetCollector ----------------

@@ -8,13 +8,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,10 +82,8 @@ fun PauseGlyph(modifier: Modifier, color: Color) = Canvas(modifier) {
 fun clock(sec: Double): String { val s = sec.coerceAtLeast(0.0).toInt(); return "%d:%02d".format(s / 60, s % 60) }
 
 /**
- * The song minimap as a scrubber. A tap or drag on the bar jumps playback to that moment. The two handles sit on
- * the start and end of the song; drag them inward to limit the portion that plays (it loops). Drag them back out
- * to the ends to play the whole song. Times are practice seconds, same as the highway. A null [onLoop] means the
- * whole song.
+ * The song minimap as a scrubber. Tapping anywhere on the bar jumps playback to that moment. Dragging from
+ * either end (or dragging active loop handles) sets a looping range; drag handles back to the ends to clear it.
  */
 @Composable
 fun ScrubMinimap(
@@ -102,7 +103,8 @@ fun ScrubMinimap(
             .pointerInput(Unit) {
                 detectTapGestures { o ->
                     val w = size.width.toFloat(); val h = size.height.toFloat()
-                    if (handleAt(o.x, curLoop, w, h, end) == 0) seek(minimapTime(o.x, w, h, end))
+                    // Tapping anywhere on the minimap always seeks (never blocked by end handles).
+                    seek(minimapTime(o.x, w, h, end))
                 }
             }
             .pointerInput(Unit) {
@@ -116,7 +118,7 @@ fun ScrubMinimap(
                         val w = size.width.toFloat(); val h = size.height.toFloat()
                         val t = minimapTime(change.position.x, w, h, end)
                         val span = curLoop ?: 0.0..end
-                        val minGap = 1.5
+                        val minGap = minOf(2.0, end * 0.25)
                         when (dragging) {
                             1 -> setLoop(rangeOrWhole(minOf(t, span.endInclusive - minGap), span.endInclusive, end))
                             2 -> setLoop(rangeOrWhole(span.start, maxOf(t, span.start + minGap), end))
@@ -136,34 +138,34 @@ fun ScrubMinimap(
             val span = loop ?: 0.0..end
             val x0 = minimapX(span.start, w, h, end)
             val x1 = minimapX(span.endInclusive, w, h, end)
-            val limited = span.start > 0.35 || span.endInclusive < end - 0.35
+            val limited = loop != null && (span.start > 0.35 || span.endInclusive < end - 0.35)
             if (limited) {
                 val capsule = Path().apply {
                     addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(h / 2f, h / 2f)))
                 }
                 clipPath(capsule) {
-                    if (x0 > 0f) drawRect(Color.Black.copy(alpha = 0.55f), Offset(0f, 0f), Size(x0, h))
-                    if (x1 < w) drawRect(Color.Black.copy(alpha = 0.55f), Offset(x1, 0f), Size(w - x1, h))
+                    if (x0 > 0f) drawRect(Color.Black.copy(alpha = 0.58f), Offset(0f, 0f), Size(x0, h))
+                    if (x1 < w) drawRect(Color.Black.copy(alpha = 0.58f), Offset(x1, 0f), Size(w - x1, h))
                 }
-            }
-            val knob = h * 0.46f
-            for (x in listOf(x0, x1)) {
-                drawCircle(Color.Black.copy(alpha = 0.35f), knob, Offset(x, h / 2f + 1.2.dp.toPx()))
-                drawCircle(Color.White, knob, Offset(x, h / 2f))
-                drawCircle(PlayLime, knob * 0.42f, Offset(x, h / 2f))
+                val knob = h * 0.44f
+                for (x in listOf(x0, x1)) {
+                    drawCircle(Color.Black.copy(alpha = 0.35f), knob, Offset(x, h / 2f + 1.2.dp.toPx()))
+                    drawCircle(Color.White, knob, Offset(x, h / 2f))
+                    drawCircle(PlayLime, knob * 0.42f, Offset(x, h / 2f))
+                }
             }
             if (playhead >= 0) {
                 val px = minimapX(playhead, w, h, end)
-                drawLine(Color.White, Offset(px, 3.dp.toPx()), Offset(px, h - 3.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White, Offset(px, 3.dp.toPx()), Offset(px, h - 3.dp.toPx()), 2.4.dp.toPx(), StrokeCap.Round)
             }
         }
     }
 }
 
-/** 1 = start handle, 2 = end handle, 0 = the bar itself. The end handle wins when the two are close. */
+/** 1 = start handle, 2 = end handle, 0 = playhead scrub. Tight grab zone when no loop is active so scrubbing works near edges. */
 private fun handleAt(x: Float, loop: ClosedFloatingPointRange<Double>?, w: Float, h: Float, end: Double): Int {
     val span = loop ?: 0.0..end
-    val grab = maxOf(h * 0.9f, 28f)
+    val grab = if (loop != null) maxOf(h * 0.85f, 28f) else maxOf(h * 0.5f, 18f)
     val start = minimapX(span.start, w, h, end)
     val stop = minimapX(span.endInclusive, w, h, end)
     val nearStart = abs(x - start) < grab
@@ -181,32 +183,41 @@ private fun rangeOrWhole(start: Double, end: Double, songEnd: Double): ClosedFlo
     val a = start.coerceIn(0.0, songEnd)
     val b = end.coerceIn(0.0, songEnd)
     if (a <= 0.4 && b >= songEnd - 0.4) return null
+    if (b - a < 1.0) return null
     return a..b
 }
 
 /**
- * Shown over the highway while paused: resume, tempo, looping (whole song, a section, or the dragged A–B range)
+ * Shown over the highway while paused: resume, tempo, Wait Mode, looping (with optional auto speed-up)
  * and ways out. Positions are score seconds (100 % tempo).
  */
 @Composable
 fun PausePanel(
-    song: Song, pos: Double, speed: Float, onSpeed: (Float) -> Unit, loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
-    onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?, modifier: Modifier = Modifier,
+    song: Song, pos: Double, speed: Float, onSpeed: (Float) -> Unit,
+    waitMode: Boolean, onWaitMode: (Boolean) -> Unit,
+    autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
+    loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
+    onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF0101113))
+        modifier.widthIn(max = 580.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF2101113))
             .border(1.dp, MuColors.stroke, RoundedCornerShape(26.dp)).verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("PAUSED", style = OverlineStyle)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("PAUSED", style = OverlineStyle)
+                    if (song.capo > 0) Pill("Capo ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.16f))
+                    if (!song.isStandardTuning) Pill(song.tuningLabel, MuColors.orange, MuColors.orange.copy(alpha = 0.16f))
+                }
                 Text("${clock(pos)} / ${clock(song.endTime)}" + (song.sections.lastOrNull { it.start <= pos + 0.01 }?.let { "  ·  ${it.name}" } ?: ""),
                     color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             ChunkyButton(preparing ?: "Resume", onResume, Modifier.width(170.dp), icon = Icons.Filled.PlayArrow, enabled = preparing == null, height = 54.dp)
         }
-        // tempo
+        // Tempo
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Tempo", color = MuColors.textDim, modifier = Modifier.width(64.dp))
             StepButton("−") { onSpeed(((speed - 0.05f) * 20).roundToInt() / 20f) }
@@ -218,20 +229,48 @@ fun PausePanel(
                 for (p in listOf(0.5f, 0.75f, 1f)) Chip("${(p * 100).roundToInt()}%", abs(speed - p) < 0.01f) { onSpeed(p) }
             }
         }
-        // loop
+        // Wait Mode toggle
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Wait Mode", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Pause at each note or chord until you play it cleanly", color = MuColors.textMuted, fontSize = 12.sp)
+            }
+            Switch(checked = waitMode, onCheckedChange = onWaitMode, colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White, checkedTrackColor = MuColors.cyan, checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+        }
+        // Loop
         Text("LOOP", style = OverlineStyle)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("Off", loop == null) { onLoop(null) }
             val bar = 60.0 / song.tempoMap.first().bpm * (song.timeSig.firstOrNull()?.num ?: 4)
-            Chip("4 bars from here", loop != null && abs(loop.start - pos) < 0.05 && song.sections.none { abs(it.start - loop.start) < 0.01 && abs(it.end - loop.endInclusive) < 0.01 }) {
-                onLoop(pos..minOf(song.endTime, pos + 4 * bar))
+            val fourBarEnd = minOf(song.endTime, pos + 4 * bar)
+            val fourBarStart = if (fourBarEnd - pos < 2.0) maxOf(0.0, song.endTime - maxOf(4 * bar, 2.0)) else pos
+            val fourBarsActive = loop != null && abs(loop.start - fourBarStart) < 0.05 &&
+                song.sections.none { abs(it.start - loop.start) < 0.01 && abs(it.end - loop.endInclusive) < 0.01 }
+            Chip("4 bars from here", fourBarsActive) {
+                if (song.endTime >= 2.0) onLoop(fourBarStart..fourBarEnd.coerceAtLeast(minOf(song.endTime, fourBarStart + 2.0)))
             }
-            for (sec in song.sections) Chip(sec.name, loop != null && abs(loop.start - sec.start) < 0.01 && abs(loop.endInclusive - sec.end) < 0.01) {
-                onLoop(sec.start..sec.end)
+            for (sec in song.sections) {
+                if (sec.end - sec.start < 1.0) continue
+                Chip(sec.name, loop != null && abs(loop.start - sec.start) < 0.01 && abs(loop.endInclusive - sec.end) < 0.01) {
+                    onLoop(sec.start..sec.end)
+                }
             }
         }
-        Text(if (loop == null) "Tap the bar to skip through the song. Drag the handles at each end to play only that part." else
-            "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to change it.",
+        if (loop != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auto speed-up (+5%)", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Optional: raise tempo by 5% (up to 100%) after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 12.sp)
+                }
+                Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
+                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+            }
+        }
+        Text(if (loop == null) "Tap anywhere on the bar to jump. Drag inward from either end to loop a section." else
+            "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to resize it.",
             color = MuColors.textMuted, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextAction("Restart", Icons.Filled.Refresh, onRestart)
@@ -265,39 +304,25 @@ private fun TextAction(label: String, icon: androidx.compose.ui.graphics.vector.
     }
 }
 
-/** Compact tempo control for the HUD: − 85% + (applies right away; a moving run restarts from where it is). */
-@Composable
-fun TempoNudge(speed: Float, onSpeed: (Float) -> Unit) {
-    Row(Modifier.clip(RoundedCornerShape(50)).background(MuColors.surface).border(1.dp, MuColors.stroke, RoundedCornerShape(50)).padding(3.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).clip(CircleShape).clickable { onSpeed(((speed - 0.05f) * 20).roundToInt() / 20f) }, contentAlignment = Alignment.Center) {
-            Text("−", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp)
-        }
-        Column(Modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 14.sp)
-            Text("TEMPO", style = OverlineStyle.copy(fontSize = 8.sp))
-        }
-        Box(Modifier.size(32.dp).clip(CircleShape).clickable { onSpeed(((speed + 0.05f) * 20).roundToInt() / 20f) }, contentAlignment = Alignment.Center) {
-            Text("+", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp)
-        }
-    }
-}
-
-
-/** Lime field behind the fretboard, the same green as the play-screen design. */
+/** Lime field behind the fretboard (Yousician-style stage). */
 val PlayLime = Color(0xFF98D63C)
 private val PlayLimeTop = Color(0xFFA8E252)
 private val PlayLimeBottom = Color(0xFF8FCF34)
+private val PlayStreakTop = Color(0xFF7BE86B)
+private val PlayStruggleEdge = Color(0xFFD9724B)
 
 /**
- * Bright lime field with soft vertical bands and drifting sparkles. [t] drives the motion (song time), so the
- * sparkles stand still while paused. [streak] and [struggle] are kept so callers can pass play state; the field
- * stays this green.
+ * Bright lime field with soft vertical bands and drifting sparkles. [t] drives the motion (song time), so
+ * sparkles stand still while paused. High [streak] adds a vivid emerald glow; [struggle] subtly warms the top edge.
  */
 @Composable
 fun AirBackground(streak: Int, struggle: Float, t: Double, modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        drawRect(Brush.verticalGradient(listOf(PlayLimeTop, PlayLime, PlayLimeBottom)))
+        val streakAmt = (streak / 20f).coerceIn(0f, 1f)
+        val struggleAmt = (struggle * 0.35f).coerceIn(0f, 0.35f)
+        val topCol = lerp(lerp(PlayLimeTop, PlayStreakTop, streakAmt * 0.45f), PlayStruggleEdge, struggleAmt)
+        val midCol = lerp(PlayLime, Color(0xFF84D644), streakAmt * 0.35f)
+        drawRect(Brush.verticalGradient(listOf(topCol, midCol, PlayLimeBottom)))
         val w = size.width
         val h = size.height
         val bands = 5
@@ -307,18 +332,19 @@ fun AirBackground(streak: Int, struggle: Float, t: Double, modifier: Modifier = 
             drawRect(band, Offset(i * bw, 0f), Size(bw, h))
         }
         drawCircle(
-            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.16f), Color.Transparent), Offset(w * 0.5f, h * 0.18f), w * 0.4f),
+            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.16f + streakAmt * 0.12f), Color.Transparent), Offset(w * 0.5f, h * 0.18f), w * 0.4f),
             w * 0.4f, Offset(w * 0.5f, h * 0.18f),
         )
-        val twinkle = 0.85f + 0.15f * ((streak * 0.01f) - struggle * 0.02f).coerceIn(-0.1f, 0.15f)
+        val twinkle = 0.80f + 0.25f * streakAmt - 0.12f * struggleAmt
+        val speedMul = 1.0 + streakAmt * 0.65
         for (i in 0 until 54) {
             val r1 = (i * 0.6180339f) % 1f
             val r2 = (i * 0.3819660f + 0.17f) % 1f
             val r3 = (i * 0.7548776f + 0.31f) % 1f
-            val x = ((r1 + (t * 0.003 * (0.4 + r3)).toFloat()) % 1f) * w
-            val y = (1f - ((r2 + (t * 0.018 * (0.35 + r3)).toFloat()) % 1f)) * h
+            val x = (((r1 + (t * 0.003 * speedMul * (0.4 + r3)).toFloat()) % 1f) + 1f) % 1f * w
+            val y = (1f - (((r2 + (t * 0.018 * speedMul * (0.35 + r3)).toFloat()) % 1f) + 1f) % 1f) * h
             val rad = (1.0f + 2.3f * r3).dp.toPx()
-            val alpha = (0.18f + 0.55f * r3) * twinkle
+            val alpha = ((0.18f + 0.55f * r3) * twinkle).coerceIn(0f, 1f)
             drawCircle(Color.White.copy(alpha = alpha), rad, Offset(x, y))
             if (i % 6 == 0) {
                 val arm = rad * 2.6f

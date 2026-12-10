@@ -35,7 +35,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,12 +57,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.theerfan.mu.audio.AudioRoute
+import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.play.ProgressStore
 import com.theerfan.mu.song.Arrangements
 import com.theerfan.mu.song.SongEntry
 import com.theerfan.mu.song.SongRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalTime
 
 /** Colour for a 1–10 difficulty level: green, yellow, orange, red. */
@@ -70,12 +79,32 @@ fun durationText(sec: Double) = "%d:%02d".format(sec.toInt() / 60, sec.toInt() %
 @Composable
 fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay: (String) -> Unit, onTuner: () -> Unit, onCalibrate: () -> Unit, onSearch: () -> Unit) {
     val context = LocalContext.current
-    val songs = remember(version) { repo.list() }
-    val levels = remember(songs) { songs.associate { e -> e.id to Arrangements.versions(e.song).map { it.profile.level } } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) resumeTick++ }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    var songs by remember { mutableStateOf<List<SongEntry>>(emptyList()) }
+    var levels by remember { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
+    LaunchedEffect(version) {
+        val (loaded, lvls) = withContext(Dispatchers.Default) {
+            val list = repo.list()
+            val map = list.associate { e -> e.id to Arrangements.versions(e.song).map { it.profile.level } }
+            list to map
+        }
+        songs = loaded
+        levels = lvls
+    }
     val progress = remember { ProgressStore(context) }
     val calibration = remember { CalibrationStore(context) }
-    val route = remember { AudioRoute.current(context) }
-    val calibrated = calibration.tap(route) != null || calibration.loopback(route) != null
+    val backingPrefs = remember { BackingPrefs(context) }
+    val route = remember(resumeTick) { AudioRoute.current(context) }
+    val calibrated = remember(resumeTick, route) { calibration.tap(route) != null || calibration.loopback(route) != null }
+    val streakDays = remember(resumeTick, version) { progress.streakDays() }
+    val totalStars = remember(resumeTick, version) { progress.totalStars() }
+    val lastId = remember(resumeTick, version) { progress.lastSongId }
     var help by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<SongEntry?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -84,14 +113,14 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
             .onFailure { Toast.makeText(context, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
     }
     val importSong = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")) }
-    val featured = songs.firstOrNull { it.id == progress.lastSongId } ?: songs.firstOrNull()
+    val featured = songs.firstOrNull { it.id == lastId } ?: songs.firstOrNull()
 
     MuScreen {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Header(progress.streakDays(), progress.totalStars(), onHelp = { help = true }) }
+            item { Header(streakDays, totalStars, onHelp = { help = true }) }
             item {
-                val hour = remember { LocalTime.now().hour }
+                val hour = remember(resumeTick) { LocalTime.now().hour }
                 Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
                     Text(when (hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" },
                         color = MuColors.textDim, style = MaterialTheme.typography.titleMedium)
@@ -99,7 +128,7 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
                 }
             }
             item { SearchEntry(onSearch) }
-            featured?.let { f -> item { FeaturedCard(f, progress.best(f.id), resume = f.id == progress.lastSongId, onPlay = { onPlay(f.id) }) } }
+            featured?.let { f -> item { FeaturedCard(f, progress.bestAny(f.id), resume = f.id == lastId, onPlay = { onPlay(f.id) }) } }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ToolTile("Tuner", "Get in tune", MuColors.cyan to MuColors.accentLip, Modifier.weight(1f), onTuner) { GaugeGlyph(Modifier.size(30.dp), Color.White) }
@@ -108,14 +137,20 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
                 }
             }
             item { SectionHeader("Your songs", Modifier.padding(top = 14.dp), trailing = "${songs.size}") }
-            items(songs, key = { it.id }) { e -> SongRow(e, progress.best(e.id), levels[e.id].orEmpty(), onClick = { onPlay(e.id) }, onDelete = { toDelete = e }) }
+            items(songs, key = { it.id }) { e -> SongRow(e, progress.bestAny(e.id), levels[e.id].orEmpty(), onClick = { onPlay(e.id) }, onDelete = { toDelete = e }) }
             item { ImportTile(importSong) }
         }
     }
 
     toDelete?.let { e ->
         MuDialog("Delete “${e.song.title}”?", "This removes the imported song and its best score from this phone.", "Delete",
-            onConfirm = { repo.delete(e.id); toDelete = null; onChanged() }, onDismiss = { toDelete = null }, dismiss = "Cancel", danger = true)
+            onConfirm = {
+                repo.delete(e.id)
+                progress.deleteSong(e.id)
+                backingPrefs.deleteSong(e.id)
+                toDelete = null
+                onChanged()
+            }, onDismiss = { toDelete = null }, dismiss = "Cancel", danger = true)
     }
     if (help) MuDialog(
         "Getting songs in",
@@ -222,6 +257,8 @@ private fun SongRow(e: SongEntry, best: ProgressStore.Best?, levels: List<Int>, 
                     LevelBars((hi + 1) / 2)
                     Pill(if (lo == hi) "Lv $hi" else "Lv $lo–$hi", levelColor(hi), levelColor(hi).copy(alpha = 0.14f))
                     Pill(durationText(song.endTime))
+                    if (song.capo > 0) Pill("Capo ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.14f))
+                    if (!song.isStandardTuning) Pill(song.tuningLabel, MuColors.orange, MuColors.orange.copy(alpha = 0.14f))
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
