@@ -56,46 +56,49 @@ jobs:
             sleep 10
           done
           exit 1
+      - name: Version APK filename
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            ver="0.2.${GITHUB_RUN_NUMBER}"
+          fi
+          apk="mu-v${ver}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          echo "MU_VER=${ver}" >> "$GITHUB_ENV"
+          echo "MU_APK=${apk}" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v7
         with:
-          name: mu-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish rolling release (android)
-        # Replaced on every build of main: tag "android" moves to this commit, the asset is always mu.apk, and it is a
-        # normal (non-pre) release marked latest, so the repo page's Releases box and
-        # https://github.com/theerfan/Mu/releases/latest/download/mu.apk always point at the newest build.
+          name: mu-v${{ env.MU_VER }}-apk
+          path: ${{ env.MU_APK }}
+      - name: Publish versioned release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ver="0.2.${GITHUB_RUN_NUMBER}"
-          cp android/app/build/outputs/apk/debug/app-debug.apk mu.apk
+          tag="v${MU_VER}"
+          short_sha="${GITHUB_SHA:0:7}"
+          subject="$(git log -1 --pretty=%s)"
           notes="$RUNNER_TEMP/notes.md"
           printf '%s\n' \
-            "Debug APK of Mu ${ver} (versionCode $((1 + GITHUB_RUN_NUMBER))), built from ${GITHUB_SHA}." \
+            "Debug APK of **Mu ${tag}** (\`versionCode $((1 + GITHUB_RUN_NUMBER))\`), built from \`${short_sha}\`." \
             "" \
-            "This release is replaced on every push to main; the file is always \`mu.apk\`, so" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/mu.apk always gets the newest build." \
-            "Builds share one signing key, so a new APK installs over the old one." > "$notes"
-          gh release delete latest --yes --cleanup-tag || true    # the old rolling prerelease
-          gh release delete android --yes --cleanup-tag || true
-          git push origin :refs/tags/android || true
-          for _ in 1 2 3 4 5 6; do
-            if gh release create android mu.apk --target "$GITHUB_SHA" --title "Mu ${ver}" --notes-file "$notes" --latest; then
-              echo "### Mu ${ver}: https://github.com/${GITHUB_REPOSITORY}/releases/tag/android" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            git push origin :refs/tags/android || true
-            sleep 3
-          done
-          exit 1
+            "- ${subject}" \
+            "- Asset: \`${MU_APK}\`" \
+            "- Builds share one signing key, so newer APKs install over older ones." > "$notes"
+          gh release create "$tag" "$MU_APK" \
+            --target "$GITHUB_SHA" \
+            --title "Mu ${tag}" \
+            --notes-file "$notes" \
+            --latest
+          echo "### Mu ${tag}: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish tagged release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk mu-debug.apk
-          gh release create "$GITHUB_REF_NAME" mu-debug.apk --verify-tag --latest=false \
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" "$MU_APK" --verify-tag --latest \
             --title "Mu $GITHUB_REF_NAME" \
-            --notes "Debug APK built from $GITHUB_REF_NAME ($GITHUB_SHA)."
+            --notes "Debug APK \`${MU_APK}\` built from $GITHUB_REF_NAME (${GITHUB_SHA:0:7})."
