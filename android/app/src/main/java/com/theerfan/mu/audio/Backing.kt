@@ -1,12 +1,14 @@
 package com.theerfan.mu.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import com.theerfan.mu.song.Song
 import com.theerfan.mu.song.Timing
+import kotlin.math.roundToInt
 
 enum class BandMode(val label: String) { OFF("Off"), SYNTH("Band"), RECORDING("Recording") }
 enum class GuideMode(val label: String) { OFF("Off"), AUTO("When I fall behind"), ALWAYS("Always") }
@@ -99,6 +101,10 @@ class BackingPrefs(context: Context) {
         volume?.let { putFloat("$id.vol", it) }; recStart?.let { putFloat("$id.recStart", it) }
     }.apply()
     fun setRecording(id: String, uri: Uri, name: String) = prefs.edit().putString("$id.uri", uri.toString()).putString("$id.uriName", name).apply()
+    fun deleteSong(id: String) = prefs.edit()
+        .remove("$id.band").remove("$id.guide").remove("$id.vol")
+        .remove("$id.uri").remove("$id.uriName").remove("$id.recStart")
+        .apply()
 }
 
 /** Decodes an audio file (MP3, M4A/AAC, OGG, WAV, FLAC — whatever the device codecs handle) to mono 16-bit PCM. */
@@ -107,42 +113,100 @@ object AudioDecoder {
 
     fun decode(context: Context, uri: Uri, maxSeconds: Int = 900): Pcm {
         val ex = MediaExtractor()
-        context.contentResolver.openFileDescriptor(uri, "r").use { fd ->
-            ex.setDataSource(fd!!.fileDescriptor)
-            val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
-                ?: error("No audio track in this file")
-            ex.selectTrack(track)
-            val fmt = ex.getTrackFormat(track)
-            val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(fmt, null, null, 0); codec.start()
-            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE); var ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            var out = ShortArray(rate * 60); var n = 0
-            val info = MediaCodec.BufferInfo(); var inDone = false; var outDone = false
-            try {
+        var codec: MediaCodec? = null
+        try {
+            val fd = context.contentResolver.openFileDescriptor(uri, "r") ?: error("Could not open audio file")
+            fd.use { pfd ->
+                ex.setDataSource(pfd.fileDescriptor)
+                val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                    ?: error("No audio track in this file")
+                ex.selectTrack(track)
+                val fmt = ex.getTrackFormat(track)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: error("Missing audio MIME type")
+                val c = MediaCodec.createDecoderByType(mime)
+                codec = c
+                c.configure(fmt, null, null, 0)
+                c.start()
+                var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                var ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                var enc = if (fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) fmt.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
+                var out = ShortArray(rate * 60)
+                var n = 0
+                val info = MediaCodec.BufferInfo()
+                var inDone = false
+                var outDone = false
                 while (!outDone) {
                     if (!inDone) {
-                        val ii = codec.dequeueInputBuffer(10_000)
+                        val ii = c.dequeueInputBuffer(10_000)
                         if (ii >= 0) {
-                            val size = ex.readSampleData(codec.getInputBuffer(ii)!!, 0)
-                            if (size < 0) { codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
-                            else { codec.queueInputBuffer(ii, 0, size, ex.sampleTime, 0); ex.advance() }
+                            val size = ex.readSampleData(c.getInputBuffer(ii)!!, 0)
+                            if (size < 0) {
+                                c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inDone = true
+                            } else {
+                                c.queueInputBuffer(ii, 0, size, ex.sampleTime, 0)
+                                ex.advance()
+                            }
                         }
                     }
-                    val oi = codec.dequeueOutputBuffer(info, 10_000)
+                    val oi = c.dequeueOutputBuffer(info, 10_000)
                     if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE); ch = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        val of = c.outputFormat
+                        rate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) enc = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     } else if (oi >= 0) {
-                        val buf = codec.getOutputBuffer(oi)!!.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-                        val frames = buf.remaining() / ch
-                        if (n + frames > out.size) out = out.copyOf(maxOf(out.size * 2, n + frames))
-                        for (f in 0 until frames) { var acc = 0; for (c in 0 until ch) acc += buf.get(f * ch + c); out[n + f] = (acc / ch).toShort() }
-                        n += frames
-                        codec.releaseOutputBuffer(oi, false)
+                        val raw = c.getOutputBuffer(oi)
+                        if (raw != null && info.size > 0) {
+                            val slice = raw.duplicate().apply {
+                                position(info.offset)
+                                limit(info.offset + info.size)
+                            }.slice().order(java.nio.ByteOrder.nativeOrder())
+                            when (enc) {
+                                AudioFormat.ENCODING_PCM_FLOAT -> {
+                                    val fb = slice.asFloatBuffer()
+                                    val frames = fb.remaining() / ch
+                                    if (n + frames > out.size) out = out.copyOf(maxOf(out.size * 2, n + frames))
+                                    for (f in 0 until frames) {
+                                        var acc = 0f
+                                        for (ci in 0 until ch) acc += fb.get(f * ch + ci)
+                                        out[n + f] = ((acc / ch).coerceIn(-1f, 1f) * 32767f).roundToInt().toShort()
+                                    }
+                                    n += frames
+                                }
+                                AudioFormat.ENCODING_PCM_8BIT -> {
+                                    val frames = slice.remaining() / ch
+                                    if (n + frames > out.size) out = out.copyOf(maxOf(out.size * 2, n + frames))
+                                    for (f in 0 until frames) {
+                                        var acc = 0
+                                        for (ci in 0 until ch) acc += ((slice.get(f * ch + ci).toInt() and 0xFF) - 128) shl 8
+                                        out[n + f] = (acc / ch).coerceIn(-32768, 32767).toShort()
+                                    }
+                                    n += frames
+                                }
+                                else -> {
+                                    val sb = slice.asShortBuffer()
+                                    val frames = sb.remaining() / ch
+                                    if (n + frames > out.size) out = out.copyOf(maxOf(out.size * 2, n + frames))
+                                    for (f in 0 until frames) {
+                                        var acc = 0
+                                        for (ci in 0 until ch) acc += sb.get(f * ch + ci)
+                                        out[n + f] = (acc / ch).toShort()
+                                    }
+                                    n += frames
+                                }
+                            }
+                        }
+                        c.releaseOutputBuffer(oi, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || n > maxSeconds * rate) outDone = true
                     }
                 }
-            } finally { codec.stop(); codec.release(); ex.release() }
-            return Pcm(out.copyOf(n), rate)
+                return Pcm(out.copyOf(n), rate)
+            }
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { ex.release() }
         }
     }
 }

@@ -45,9 +45,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
 import kotlinx.coroutines.delay
@@ -71,6 +73,7 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
         MuTopBar("Tuner", onBack) { Pill("AUTO · STANDARD", MuColors.cyan, MuColors.cyan.copy(alpha = 0.14f)) }
         if (!hasMic) { MicNeeded(requestMic); return@MuScreen }
         KeepScreenOn()
+        val context = LocalContext.current
         val (ready, error) = rememberAudio(true)
         var freq by remember { mutableFloatStateOf(0f) }
         var level by remember { mutableFloatStateOf(-100f) }
@@ -80,7 +83,11 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
             NativeAudio.startTuner()
             val buf = FloatArray(4); val hist = ArrayDeque<Double>()
             var silentFrames = 0
+            var tick = 0
             while (true) {
+                if (++tick % 15 == 0 && AudioSession.reconnectIfNeeded(context)) {
+                    NativeAudio.startTuner()
+                }
                 NativeAudio.tuner(buf)
                 level = buf[2]
                 if (buf[3] > 0.5f && buf[0] > 0f) {
@@ -138,7 +145,7 @@ private fun TunerDisplay(freq: Double, voiced: Boolean, level: Float) {
         Column(Modifier.offset(y = (-22).dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center) {
                 if (inTune) Box(Modifier.size(150.dp).clip(CircleShape).background(Brush.radialGradient(listOf(MuColors.perfect.copy(alpha = 0.35f), Color.Transparent))))
-                Text(if (voiced) Notes.pcName(note % 12) else "–", fontSize = 84.sp, fontWeight = FontWeight.Black, color = if (voiced) Color.White else MuColors.textMuted)
+                Text(if (voiced) Notes.midiName(note) else "–", fontSize = 84.sp, fontWeight = FontWeight.Black, color = if (voiced) Color.White else MuColors.textMuted)
             }
             Text(if (voiced) "%+.0f cents · %.1f Hz".format(cents, freq) else " ", color = MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }

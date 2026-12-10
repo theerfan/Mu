@@ -23,31 +23,67 @@ object AudioSession {
 
     @Synchronized
     fun acquire(context: Context): Boolean {
-        if (users > 0) { users++; return true }
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val unprocessed = am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        val sr = NativeAudio.open(unprocessed)
-        if (sr <= 0) { lastError = "Audio open failed ($sr)"; return false }
-        sampleRate = sr
-        disableEffects()
-        if (!NativeAudio.start()) { NativeAudio.close(); lastError = "Audio start failed"; return false }
-        NativeAudio.setUserOffsetMs(CalibrationStore(context).effective(AudioRoute.current(context)))
-        lastError = null; users = 1
-        return true
+        if (users > 0) {
+            users++
+            if (isDisconnected()) reconnectLocked(context)
+            return lastError == null
+        }
+        return if (openAndStartLocked(context)) { users = 1; true } else false
     }
 
     @Synchronized
     fun release() {
         if (users == 0) return
         if (--users == 0) {
-            NativeAudio.stopAll(); NativeAudio.close()
-            effects.forEach { runCatching { it.release() } }; effects.clear()
+            NativeAudio.stopAll()
+            NativeAudio.close()
+            releaseEffectsLocked()
         }
     }
 
+    /** Reopens Oboe streams if Android disconnected them (e.g. headphones plugged/unplugged). Returns true if reconnected. */
+    @Synchronized
+    fun reconnectIfNeeded(context: Context): Boolean {
+        if (users == 0 || !isDisconnected()) return false
+        Log.i(TAG, "Audio stream disconnected; reopening")
+        return reconnectLocked(context)
+    }
+
+    fun isDisconnected(): Boolean = status()[9] > 0.5
+
     fun status(): DoubleArray = DoubleArray(14).also { NativeAudio.status(it) }
 
-    private fun disableEffects() {
+    private fun reconnectLocked(context: Context): Boolean {
+        NativeAudio.stopAll()
+        NativeAudio.close()
+        releaseEffectsLocked()
+        return openAndStartLocked(context)
+    }
+
+    private fun openAndStartLocked(context: Context): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val unprocessed = am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+        val sr = NativeAudio.open(unprocessed)
+        if (sr <= 0) { lastError = "Audio open failed ($sr)"; return false }
+        sampleRate = sr
+        disableEffectsLocked()
+        if (!NativeAudio.start()) {
+            NativeAudio.close()
+            releaseEffectsLocked()
+            lastError = "Audio start failed"
+            return false
+        }
+        NativeAudio.setUserOffsetMs(CalibrationStore(context).effective(AudioRoute.current(context)))
+        lastError = null
+        return true
+    }
+
+    private fun releaseEffectsLocked() {
+        effects.forEach { runCatching { it.release() } }
+        effects.clear()
+    }
+
+    private fun disableEffectsLocked() {
         val sid = status()[4].toInt()
         val report = StringBuilder()
         if (sid <= 0) { effectsReport = "no input session"; return }

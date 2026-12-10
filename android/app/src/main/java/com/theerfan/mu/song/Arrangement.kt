@@ -251,7 +251,7 @@ object Difficulty {
         var i = 1
         var acc = 0
         if (i < s.length && (s[i] == '#' || s[i] == '♯')) { acc = 1; i++ }
-        else if (i < s.length && (s[i] == 'b' || s[i] == '♭') && (i + 1 >= s.length || !s[i + 1].isDigit())) { acc = -1; i++ }
+        else if (i < s.length && (s[i] == 'b' || s[i] == '♭')) { acc = -1; i++ }
         var q = s.substring(i)
         // Longer words first, so "major7" becomes Δ7 and a plain "major" can still collapse to the bare root.
         q = q.replace("major", "Δ", ignoreCase = true)

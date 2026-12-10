@@ -44,11 +44,14 @@ fun judgementColor(j: Judgement): Color = when (j.kind) {
 }
 
 // Flat charcoal board, bright strings, fret-coloured note capsules. The lime field behind it is drawn by the caller.
-private val Board = Color(0xFF232323)
+private val Board = Color(0xFF1F2124)
+private val BoardGutter = Color(0xFF15171A)
 private val BoardLine = Color(0xFF0E0E0E)
 private val MissNote = Color(0xFF5C616B)
 private val FutureDot = Color(0xFFB5B5B5)
 private val Tick = Color(0xFFE7FF8A)
+private val WoundString = Color(0xFFE5CFA0)
+private val PlainString = Color(0xFFF3F5F8)
 
 /** Note colours by fret (open strings grey, then a fixed colour per fret, repeating from 6). */
 private val FretColors = listOf(
@@ -103,6 +106,9 @@ private class ChordMark(
     val color: Color,
     val name: String,
     val fade: Float,
+    val hit: Boolean,
+    val age: Float,
+    val waiting: Boolean,
     val notes: List<SongNote>,
 )
 
@@ -110,23 +116,20 @@ private class ChordMark(
 const val HIGHWAY_LOOKAHEAD_SEC = 2.2f
 
 /**
- * Face-on fretboard. Notes scroll right to left toward a playhead about a third of the way in. A single note is a
- * fret-coloured bar along its string, from the attack to the end of the note, number on the head. A chord is a solid
- * block across the board in the chord's color. Lighter bands of that same color run in a shallow chevron and fade
- * along the strum (down toward the low strings, up toward the high ones). The shape floats above the board as a fret diagram. A white ball
- * rides a dotted pitch arc from note to note (the arc hops over chord blocks). Hits flash, misses fade.
- * Text layouts are measured once and cached.
- *
- * String 1 (high e) is the top string, as in tab. Chord diagrams use the same order.
+ * Face-on Yousician-style fretboard. Notes scroll right to left toward a crisp vertical playhead about a third
+ * of the way in. Single notes are fret-coloured capsules along their string; chords are solid blocks across the
+ * board with directional strum chevrons and navy fret diagrams floating above. A white ball rides a dotted pitch
+ * arc across every event. String 1 (high e) is thinnest on top, string 6 (low E) is thickest on bottom, with
+ * tuning labels on the left gutter.
  */
 @Composable
 fun Highway(
     song: Song, speed: Double, times: DoubleArray, beatTimes: DoubleArray, barEvery: Int, songTime: Double,
-    judged: Map<Int, Judgement>, modifier: Modifier = Modifier,
+    judged: Map<Int, Judgement>, modifier: Modifier = Modifier, waitingIndex: Int? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val fretText = remember(measurer) {
-        HashMap<Int, androidx.compose.ui.text.TextLayoutResult>().also { m ->
+        HashMap<Int, TextLayoutResult>().also { m ->
             for (f in 0..30) m[f] = measurer.measure(
                 f.toString(),
                 TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black),
@@ -147,10 +150,16 @@ fun Highway(
     }
     val fretNums = remember(measurer) {
         val style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        (1..15).associateWith { measurer.measure(it.toString(), style) }
+        (1..24).associateWith { measurer.measure(it.toString(), style) }
+    }
+    val stringLabels = remember(song, measurer) {
+        val style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+        song.stringLabels().map { measurer.measure(it, style) }
+    }
+    val capoLabel = remember(song.capo, measurer) {
+        if (song.capo > 0) measurer.measure("CAPO ${song.capo}", TextStyle(color = Color(0xFFE7FF8A), fontSize = 10.sp, fontWeight = FontWeight.Black)) else null
     }
     val strings = song.stringCount
-    val melodyOnly = remember(song) { song.events.count { it.notes.size < 2 } >= 2 }
     val denseGap = remember(times) {
         val gaps = times.toList().zipWithNext { a, b -> b - a }.filter { it > 0.03 }.sorted()
         if (gaps.isEmpty()) 1.0 else gaps[(gaps.size * 0.15).toInt().coerceAtMost(gaps.size - 1)]
@@ -159,7 +168,7 @@ fun Highway(
         val w = size.width
         val h = size.height
         val bottomGap = 8.dp.toPx()
-        // Leave the top of the lime for the combo, the score, the tempo slider, and a real chord diagram.
+        // Leave the top of the lime for combo, live feedback, score, tempo slider, and chord diagrams.
         val minTop = 176.dp.toPx().coerceAtMost(h * 0.48f)
         val floor = minOf(strings * 24.dp.toPx(), h * 0.62f)
         var boardH = (h - bottomGap - minTop).coerceIn(floor, h * 0.62f)
@@ -175,7 +184,8 @@ fun Highway(
             val c = s.coerceIn(1, strings)
             return boardTop + inset + (c - 1) * spacing + spacing / 2f
         }
-        val nowU = w * 0.32f
+        val gutterW = 28.dp.toPx()
+        val nowU = maxOf(w * 0.32f, gutterW + 32.dp.toPx())
         val pps = maxOf(
             ((w - nowU) / HIGHWAY_LOOKAHEAD_SEC).coerceIn(140.dp.toPx(), 300.dp.toPx()),
             (34.dp.toPx() / denseGap).toFloat(),
@@ -184,7 +194,9 @@ fun Highway(
         val tMin = songTime - nowU / pps - 0.6
         val tMax = songTime + (w - nowU) / pps + 0.6
 
+        // Fretboard body (slightly darker on the played side left of the playhead)
         drawRect(Board, Offset(0f, boardTop), Size(w, boardH))
+        drawRect(Color.Black.copy(alpha = 0.22f), Offset(gutterW, boardTop), Size((nowU - gutterW).coerceAtLeast(0f), boardH))
         drawRect(BoardLine, Offset(0f, boardTop), Size(w, 2.5f))
         drawRect(BoardLine, Offset(0f, boardBottom - 2.5f), Size(w, 2.5f))
 
@@ -198,122 +210,179 @@ fun Highway(
                 val span = maxOf(dur, 0.12).let { if (gap > 0.05) minOf(it, gap * 0.99) else it }
                 val x0 = u(times[i])
                 val x1 = u(times[i] + span)
+                val age = (songTime - times[i]).toFloat()
                 val pastEnd = (songTime - (times[i] + span)).toFloat()
                 val fade = if (pastEnd <= 0f) 1f else (1f - pastEnd / 0.35f).coerceIn(0f, 1f)
-                if (fade > 0.03f && x1 > 0f && x0 < w) {
+                if (fade > 0.03f && x1 > gutterW && x0 < w) {
                     val yTop = boardTop
                     val yBot = boardBottom
                     val j = judged[i]
                     val fill = when (j?.kind) {
                         Kind.WRONG -> MuColors.wrong
                         Kind.MISS -> MissNote
+                        Kind.PARTIAL -> MuColors.partial
                         else -> chordFill(e.chord, e.notes.first().midi)
                     }
-                    chords += ChordMark(i, x0, x1, yTop, yBot, strumUp(e), fill, chordLabel(e), fade, e.notes)
+                    val hit = j != null && (j.kind == Kind.HIT || j.kind == Kind.PARTIAL)
+                    chords += ChordMark(i, x0, x1, yTop, yBot, strumUp(e), fill, chordLabel(e), fade, hit, age, i == waitingIndex, e.notes)
                 }
             }
             i++
         }
 
+        // Beat & bar lines
         val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.5.dp.toPx()))
         var b = Timing.firstAtOrAfter(beatTimes, tMin)
         while (b < beatTimes.size && beatTimes[b] <= tMax) {
             val x = u(beatTimes[b])
             val bar = b % barEvery == 0
-            if (x > -2f && x < w + 2f) {
+            if (x > gutterW && x < w + 2f) {
                 drawLine(
                     Color.White.copy(alpha = if (bar) 0.30f else 0.10f),
                     Offset(x, boardTop), Offset(x, boardBottom),
                     if (bar) 1.6.dp.toPx() else 1.dp.toPx(),
                 )
                 if (bar) {
-                    drawLine(Tick, Offset(x, boardTop - 18.dp.toPx()), Offset(x, boardTop), 1.6.dp.toPx(), pathEffect = dash)
+                    drawLine(Tick, Offset(x, boardTop - 16.dp.toPx()), Offset(x, boardTop), 1.6.dp.toPx(), pathEffect = dash)
                     drawLine(Tick, Offset(x, boardBottom), Offset(x, boardBottom + 8.dp.toPx()), 1.6.dp.toPx(), pathEffect = dash)
                 }
             }
             b++
         }
-        for (s in 1..strings) {
-            val y = sy(s)
-            val thick = (1.05f + (strings - s) * 0.28f).dp.toPx()
-            drawLine(Color.White.copy(alpha = 0.94f), Offset(0f, y), Offset(w, y), thick)
+
+        // Solid chord slabs, clipped out of the left string-label gutter
+        clipRect(gutterW, boardTop, w, boardBottom) {
+            for (c in chords) drawChordSlab(c, nowU)
         }
 
-        // Solid slabs first, then the strings again so they stay visible across the color.
-        for (c in chords) drawChordSlab(c, nowU)
+        // Guitar strings: string 1 (high e, top) is thinnest; string 6 (low E, bottom) is thickest & bronze-wound.
         for (s in 1..strings) {
             val y = sy(s)
-            val thick = (1.05f + (strings - s) * 0.28f).dp.toPx()
-            drawLine(Color.White.copy(alpha = 0.92f), Offset(0f, y), Offset(w, y), thick)
+            val thick = (1.05f + (s - 1) * 0.30f).dp.toPx()
+            val wound = s >= strings - 2
+            val col = (if (wound) WoundString else PlainString).copy(alpha = 0.90f)
+            drawLine(col, Offset(gutterW, y), Offset(w, y), thick)
         }
 
-        // A note is a capsule along its string from the attack to the end of its duration. The fret number sits
-        // on the head (the start). Whatever has already crossed the playhead is dimmed.
-        val nh = spacing * 0.62f
+        // Vertical playhead / timing line + string target rings
+        val waiting = waitingIndex != null
+        val headColor = if (waiting) MuColors.cyan else Color.White
+        drawRect(
+            Brush.horizontalGradient(
+                listOf(Color.Transparent, headColor.copy(alpha = if (waiting) 0.30f else 0.16f), Color.Transparent),
+                startX = nowU - 14.dp.toPx(),
+                endX = nowU + 14.dp.toPx(),
+            ),
+            Offset(nowU - 14.dp.toPx(), boardTop),
+            Size(28.dp.toPx(), boardH),
+        )
+        drawLine(headColor.copy(alpha = 0.95f), Offset(nowU, boardTop - 4.dp.toPx()), Offset(nowU, boardBottom + 4.dp.toPx()), 3.dp.toPx(), StrokeCap.Round)
+        val ringR = (spacing * 0.24f).coerceIn(3.5.dp.toPx(), 7.dp.toPx())
+        for (s in 1..strings) {
+            val y = sy(s)
+            drawCircle(Board, ringR, Offset(nowU, y))
+            drawCircle(headColor.copy(alpha = 0.78f), ringR, Offset(nowU, y), style = Stroke(1.6.dp.toPx()))
+        }
+
+        // Single notes: capsules along their string from attack to end, clipped out of the string-label gutter
+        val nh = spacing * 0.64f
         val headW = maxOf(nh * 1.55f, 30.dp.toPx())
-        i = maxOf(0, Timing.firstAtOrAfter(times, tMin - 4.0))
-        while (i < times.size && times[i] <= tMax) {
-            val e = song.events[i]
-            if (e.notes.size < 2) {
-                val ue = u(times[i])
-                val dur = e.dur / speed
-                val gap = times.getOrElse(i + 1) { times[i] + dur } - times[i]
-                val span = maxOf(dur, 0.08).let { if (gap > 0.05) minOf(it, gap * 0.94) else it }
-                val x0 = ue
-                val x1 = ue + maxOf(headW, (span * pps).toFloat())
-                val age = (songTime - times[i]).toFloat()
-                val pastEnd = (songTime - (times[i] + span)).toFloat()
-                val fade = if (pastEnd <= 0f) 1f else (1f - pastEnd / 0.35f).coerceIn(0f, 1f)
-                if (fade > 0.03f && x1 > -8f && x0 < w + 8f) {
-                    val n = e.notes[0]
-                    val j = judged[i]
-                    val cy = sy(n.string)
-                    val col = when (j?.kind) {
-                        Kind.WRONG -> MuColors.wrong
-                        Kind.MISS -> MissNote
-                        else -> fretColor(n.fret)
-                    }
-                    val radius = CornerRadius(nh / 2f)
-                    val top = cy - nh / 2f
-                    drawRoundRect(Color.Black.copy(alpha = 0.22f * fade), Offset(x0, top + 1.8.dp.toPx()), Size(x1 - x0, nh), radius)
-                    drawRoundRect(col.copy(alpha = fade), Offset(x0, top), Size(x1 - x0, nh), radius)
-                    val playedTo = nowU.coerceIn(x0, x1)
-                    if (playedTo - x0 > 1f) {
-                        clipRect(x0, top, playedTo, top + nh) {
-                            drawRoundRect(Color.Black.copy(alpha = 0.5f), Offset(x0, top), Size(x1 - x0, nh), radius)
+        clipRect(gutterW, boardTop - 6.dp.toPx(), w, boardBottom + 6.dp.toPx()) {
+            i = maxOf(0, Timing.firstAtOrAfter(times, tMin - 4.0))
+            while (i < times.size && times[i] <= tMax) {
+                val e = song.events[i]
+                if (e.notes.size < 2) {
+                    val ue = u(times[i])
+                    val dur = e.dur / speed
+                    val gap = times.getOrElse(i + 1) { times[i] + dur } - times[i]
+                    val span = maxOf(dur, 0.08).let { if (gap > 0.05) minOf(it, gap * 0.94) else it }
+                    val x0 = ue
+                    val x1 = ue + maxOf(headW, (span * pps).toFloat())
+                    val age = (songTime - times[i]).toFloat()
+                    val pastEnd = (songTime - (times[i] + span)).toFloat()
+                    val fade = if (pastEnd <= 0f) 1f else (1f - pastEnd / 0.35f).coerceIn(0f, 1f)
+                    if (fade > 0.03f && x1 > gutterW - 8f && x0 < w + 8f) {
+                        val n = e.notes[0]
+                        val j = judged[i]
+                        val isWaitingHere = i == waitingIndex
+                        val cy = sy(n.string)
+                        val col = when (j?.kind) {
+                            Kind.WRONG -> MuColors.wrong
+                            Kind.MISS -> MissNote
+                            Kind.PARTIAL -> MuColors.partial
+                            else -> fretColor(n.fret)
                         }
-                    }
-                    val hit = j != null && (j.kind == Kind.HIT || j.kind == Kind.PARTIAL)
-                    if (hit && age in 0f..0.35f) {
-                        val k = age / 0.35f
-                        drawRoundRect(
-                            Color.White.copy(alpha = (1f - k) * 0.8f),
-                            Offset(x0 - k * nh, top - k * nh * 0.35f),
-                            Size((x1 - x0) + 2 * k * nh, nh * (1f + 0.7f * k)),
-                            CornerRadius(nh), style = Stroke(2.5.dp.toPx() * (1f - k) + 1f),
-                        )
-                    }
-                    fretText[n.fret]?.let { layout ->
-                        val numCx = x0 + minOf(headW, x1 - x0) / 2f
-                        val numAlpha = fade * if (numCx < nowU) (1f - age / 0.45f).coerceIn(0f, 0.4f) else 1f
-                        if (numAlpha > 0.05f) {
-                            val ts = (nh / layout.size.height * 0.78f).coerceIn(0.5f, 1.35f)
-                            withTransform({ translate(numCx, cy); scale(ts, ts, Offset.Zero) }) {
-                                drawText(layout, topLeft = Offset(-layout.size.width / 2f, -layout.size.height / 2f), alpha = numAlpha)
+                        val radius = CornerRadius(nh / 2f)
+                        val top = cy - nh / 2f
+                        drawRoundRect(Color.Black.copy(alpha = 0.25f * fade), Offset(x0, top + 1.8.dp.toPx()), Size(x1 - x0, nh), radius)
+                        drawRoundRect(col.copy(alpha = fade), Offset(x0, top), Size(x1 - x0, nh), radius)
+                        if (isWaitingHere) {
+                            drawRoundRect(
+                                Color.White,
+                                Offset(x0 - 2.dp.toPx(), top - 2.dp.toPx()),
+                                Size((x1 - x0) + 4.dp.toPx(), nh + 4.dp.toPx()),
+                                CornerRadius(nh / 2f + 2.dp.toPx()),
+                                style = Stroke(2.6.dp.toPx()),
+                            )
+                        }
+                        val playedTo = nowU.coerceIn(x0, x1)
+                        if (playedTo - x0 > 1f && !isWaitingHere) {
+                            clipRect(x0, top, playedTo, top + nh) {
+                                drawRoundRect(Color.Black.copy(alpha = 0.46f), Offset(x0, top), Size(x1 - x0, nh), radius)
+                            }
+                        }
+                        val hit = j != null && (j.kind == Kind.HIT || j.kind == Kind.PARTIAL)
+                        if (hit && age in 0f..0.38f) {
+                            val k = age / 0.38f
+                            drawRoundRect(
+                                Color.White.copy(alpha = (1f - k) * 0.85f),
+                                Offset(x0 - k * nh, top - k * nh * 0.35f),
+                                Size((x1 - x0) + 2 * k * nh, nh * (1f + 0.7f * k)),
+                                CornerRadius(nh), style = Stroke(2.5.dp.toPx() * (1f - k) + 1f),
+                            )
+                        }
+                        fretText[n.fret]?.let { layout ->
+                            val numCx = x0 + minOf(headW, x1 - x0) / 2f
+                            val numAlpha = fade * if (numCx < nowU && !isWaitingHere) (1f - age / 0.45f).coerceIn(0f, 0.45f) else 1f
+                            if (numAlpha > 0.05f) {
+                                val ts = (nh / layout.size.height * 0.78f).coerceIn(0.5f, 1.35f)
+                                withTransform({ translate(numCx, cy); scale(ts, ts, Offset.Zero) }) {
+                                    drawText(layout, topLeft = Offset(-layout.size.width / 2f, -layout.size.height / 2f), alpha = numAlpha)
+                                }
                             }
                         }
                     }
                 }
+                i++
             }
-            i++
+
+            for (c in chords) {
+                val layout = chordText[c.name] ?: continue
+                drawChordName(c, layout)
+            }
         }
 
-        for (c in chords) {
-            val layout = chordText[c.name] ?: continue
-            drawChordName(c, layout)
+        // Left string-label gutter (nut column) + tuning labels + optional capo badge
+        drawRect(BoardGutter, Offset(0f, boardTop), Size(gutterW, boardH))
+        drawLine(Color.White.copy(alpha = 0.25f), Offset(gutterW, boardTop), Offset(gutterW, boardBottom), 2.dp.toPx())
+        for (s in 1..strings) {
+            val layout = stringLabels.getOrNull(s - 1) ?: continue
+            val y = sy(s)
+            drawText(layout, topLeft = Offset((gutterW - layout.size.width) / 2f, y - layout.size.height / 2f))
+        }
+        capoLabel?.let { cl ->
+            val padX = 6.dp.toPx()
+            val padY = 2.dp.toPx()
+            val bx = 4.dp.toPx()
+            val by = boardTop - cl.size.height - padY * 2f - 4.dp.toPx()
+            if (by > 4.dp.toPx()) {
+                drawRoundRect(Color(0xCC15171A), Offset(bx, by), Size(cl.size.width + padX * 2f, cl.size.height + padY * 2f), CornerRadius(6.dp.toPx()))
+                drawText(cl, topLeft = Offset(bx + padX, by + padY))
+            }
         }
 
-        drawMelody(song, times, melodyOnly, songTime, tMin, tMax, pps, ::u, ::sy, boardTop)
+        // Bouncing pitch ball rides across ALL events (including chords) so it never skips chord sections.
+        drawMelody(song, times, songTime, tMin, tMax, pps, ::u, ::sy, boardTop, waiting)
         drawChordCards(chords, songTime, times, strings, cardTitle, fretNums, boardTop, nowU)
     }
 }
@@ -362,24 +431,29 @@ private fun DrawScope.drawChordSlab(c: ChordMark, nowU: Float) {
     clipPath(face) {
         drawStrumTexture(c.x0 - 8f, c.x1 + shear + 8f, c.yTop, c.yBot, c.up, c.color, c.fade)
     }
+    if (c.waiting) {
+        drawPath(face, Color.White, style = Stroke(3.dp.toPx()))
+    } else if (c.hit && c.age in 0f..0.38f) {
+        val k = 1f - c.age / 0.38f
+        drawPath(face, Color.White.copy(alpha = k * 0.35f))
+        drawPath(face, Color.White.copy(alpha = k * 0.85f), style = Stroke(2.5.dp.toPx()))
+    }
     val playedTo = nowU.coerceIn(c.x0, c.x1)
-    if (playedTo - c.x0 > 1f) {
+    if (playedTo - c.x0 > 1f && !c.waiting) {
         clipRect(c.x0 - depth, c.yTop, playedTo, c.yBot) {
-            drawPath(face, Color.Black.copy(alpha = 0.16f * c.fade))
+            drawPath(face, Color.Black.copy(alpha = 0.18f * c.fade))
         }
     }
 }
 
 /**
  * Wide chevron bands in a lighter shade of the chord itself. They stack down the block and fade along the strum.
- * Filled stripes, so the direction reads as a texture rather than a row of drawn arrowheads.
  */
 private fun DrawScope.drawStrumTexture(
     x0: Float, x1: Float, y0: Float, y1: Float, up: Boolean, color: Color, fade: Float,
 ) {
     val span = (y1 - y0).coerceAtLeast(1f)
     val width = (x1 - x0).coerceAtLeast(1f)
-    // A few wide stripes. The ridge has to stand out past the band itself, or the block just looks wavy.
     val pitch = (span / 4.5f).coerceIn(36.dp.toPx(), 88.dp.toPx())
     val thick = pitch * 0.34f
     val period = (pitch * 1.9f).coerceAtMost(width.coerceAtLeast(1f))
@@ -398,7 +472,6 @@ private fun DrawScope.drawStrumTexture(
     while (y < y1 + amp) {
         val t = (((y + thick * 0.5f) - y0) / span).coerceIn(0f, 1f)
         val along = if (up) 1f - t else t
-        // Down-strums build toward the low strings, up-strums toward the high ones. The quiet end stays the plain chord color.
         val strength = along * along * 0.9f * fade
         if (strength > 0.045f) {
             val band = Color(
@@ -452,7 +525,7 @@ private val CardGridLine = Color(0xFF585A5F)
 
 /**
  * Up to two shape cards in the lime above the board: the chord you're on (or about to play) and the next one.
- * Navy card, name on its own row, dark fretboard inset, open rings and mutes left of a white nut.
+ * Navy card, name on its own row, dark fretboard inset, open rings and mutes left of the nut/grid.
  */
 private fun DrawScope.drawChordCards(
     chords: List<ChordMark>, songTime: Double, times: DoubleArray, stringCount: Int,
@@ -464,12 +537,12 @@ private fun DrawScope.drawChordCards(
         start < songTime + HIGHWAY_LOOKAHEAD_SEC + 0.15 && c.x1 > nowU - 40f
     }.take(2)
     if (upcoming.isEmpty()) return
-    // Clear the combo badge, the score, and the tempo slider. Cards fill the rest of the lime.
-    val reservedTop = 62.dp.toPx()
+    // Clear the top HUD row (streak badge, feedback pill, tempo slider, score).
+    val reservedTop = 64.dp.toPx()
     val aboveBoard = 8.dp.toPx()
     val avail = boardTop - reservedTop - aboveBoard
     if (avail < 64.dp.toPx()) return
-    val cardH = avail.coerceAtMost(168.dp.toPx())
+    val cardH = avail.coerceAtMost(164.dp.toPx())
     val cardTop = boardTop - aboveBoard - cardH
     val cardW = cardH * 1.34f
     val safeL = 12.dp.toPx()
@@ -491,9 +564,11 @@ private fun DrawScope.drawChordCard(
     left: Float, top: Float, cw: Float, ch: Float,
 ) {
     val r = CornerRadius(16.dp.toPx())
-    drawRoundRect(Color.Black.copy(alpha = 0.20f * c.fade), Offset(left, top + 3.dp.toPx()), Size(cw, ch), r)
+    drawRoundRect(Color.Black.copy(alpha = 0.22f * c.fade), Offset(left, top + 3.dp.toPx()), Size(cw, ch), r)
     drawRoundRect(CardNavy.copy(alpha = c.fade), Offset(left, top), Size(cw, ch), r)
-    if (c.color == MuColors.wrong || c.color == MissNote) {
+    if (c.waiting) {
+        drawRoundRect(MuColors.cyan.copy(alpha = c.fade), Offset(left, top), Size(cw, ch), r, style = Stroke(2.5.dp.toPx()))
+    } else if (c.color == MuColors.wrong || c.color == MissNote) {
         val border = if (c.color == MuColors.wrong) MuColors.wrong else Color.White.copy(alpha = 0.45f)
         drawRoundRect(border.copy(alpha = border.alpha * c.fade), Offset(left, top), Size(cw, ch), r, style = Stroke(2.dp.toPx()))
     }
@@ -522,9 +597,13 @@ private fun DrawScope.drawChordCard(
 
     val fretCount = 5
     val maxFret = c.notes.maxOf { it.fret }
-    val hasOpen = c.notes.any { it.fret == 0 }
     val minPositive = c.notes.filter { it.fret > 0 }.minOfOrNull { it.fret } ?: 1
-    val startFret = if (hasOpen || maxFret <= fretCount) 1 else minPositive
+    // Always frame the fretted notes cleanly — even if the chord mixes open strings with high frets (> 5)!
+    val startFret = when {
+        maxFret <= fretCount -> 1
+        maxFret - minPositive < fretCount -> minPositive
+        else -> (maxFret - fretCount + 1).coerceAtLeast(1)
+    }
     val colW = (gridRight - nutX) / fretCount
     val rowSpan = (stringCount - 1).coerceAtLeast(1)
     val insetY = (gridBot - gridTop) * 0.06f
@@ -559,6 +638,19 @@ private fun DrawScope.drawChordCard(
     val stringGap = (gridBot - gridTop - 2f * insetY) / rowSpan
     val dotR = minOf(colW * 0.42f, stringGap * 0.52f).coerceAtLeast(4.dp.toPx())
     val markR = minOf(gutter * 0.32f, dotR * 0.72f)
+
+    // Draw a barre bar if 2+ strings share the lowest fretted fret with no open strings in between
+    val barreStrings = c.notes.filter { it.fret == minPositive && minPositive > 0 }.map { it.string }
+    if (barreStrings.size >= 2 && c.notes.none { it.fret == 0 }) {
+        val col = minPositive - startFret
+        if (col in 0 until fretCount) {
+            val cx = nutX + (col + 0.5f) * colW
+            val yA = stringY(barreStrings.min())
+            val yB = stringY(barreStrings.max())
+            drawLine(fretColor(minPositive).copy(alpha = 0.85f * c.fade), Offset(cx, yA), Offset(cx, yB), dotR * 1.55f, cap = StrokeCap.Round)
+        }
+    }
+
     for (s in 1..stringCount) {
         val y = stringY(s)
         val n = played[s]
@@ -589,23 +681,17 @@ private fun DrawScope.drawMutedMark(cx: Float, cy: Float, r: Float, fade: Float)
     drawLine(col, Offset(cx - r, cy + r), Offset(cx + r, cy - r), w, cap = StrokeCap.Round)
 }
 
-/** Dotted arc from note to note. The part already travelled is white; the part still ahead is grey. */
+/** Dotted arc across every event (single notes and chords). Travelled dots are white; upcoming dots are grey. */
 private fun DrawScope.drawMelody(
-    song: Song, times: DoubleArray, melodyOnly: Boolean, songTime: Double, tMin: Double, tMax: Double, pps: Float,
-    u: (Double) -> Float, sy: (Int) -> Float, boardTop: Float,
+    song: Song, times: DoubleArray, songTime: Double, tMin: Double, tMax: Double, pps: Float,
+    u: (Double) -> Float, sy: (Int) -> Float, boardTop: Float, waiting: Boolean,
 ) {
-    fun isNode(idx: Int) = if (melodyOnly) song.events[idx].notes.size < 2 else true
     fun nodeY(e: SongEvent) = if (e.notes.size == 1) sy(e.notes[0].string) else e.notes.map { sy(it.string) }.average().toFloat()
 
     if (times.isEmpty()) return
-    var start = Timing.firstAtOrAfter(times, tMin - 1.5).coerceAtMost(times.lastIndex)
-    var p = start - 1
-    while (p >= 0 && !isNode(p)) p--
-    if (p >= 0) start = p
+    val start = (Timing.firstAtOrAfter(times, tMin - 1.5) - 1).coerceAtLeast(0)
     val end = (Timing.firstAtOrAfter(times, tMax + 1.5) + 1).coerceAtMost(times.size)
-    val nodes = ArrayList<Int>(16)
-    for (idx in start until end) if (isNode(idx)) nodes.add(idx)
-    if (nodes.isEmpty()) return
+    if (start >= end) return
 
     val spacing = 7.5.dp.toPx()
     val dotR = 2.05.dp.toPx()
@@ -613,25 +699,22 @@ private fun DrawScope.drawMelody(
     val ballR = 7.2.dp.toPx()
 
     // approach arc so the ball is already moving during the count-in, before the first note
-    val first = nodes.first()
-    if (songTime < times[first]) {
-        val t1 = times[first]
+    if (start == 0 && songTime < times[0]) {
+        val t1 = times[0]
         val t0 = t1 - 1.15
-        val y = nodeY(song.events[first])
+        val y = nodeY(song.events[0])
         val lift = arcLift(1.15f, pps, boardTop, y)
         drawArc(u(t0), y, u(t1), y, lift, t0, t1, songTime, spacing, dotR)
         val s = ((songTime - t0) / (t1 - t0)).toFloat().coerceIn(0f, 1f)
         ball = bezier(u(t0), y, u(t1), y, lift, s)
     }
 
-    for (k in 0 until nodes.size - 1) {
-        val a = nodes[k]
-        val c = nodes[k + 1]
-        val t0 = times[a]
-        val t1 = times[c]
+    for (idx in start until end - 1) {
+        val t0 = times[idx]
+        val t1 = times[idx + 1]
         if (t1 < tMin - 0.2 || t0 > tMax + 0.2) continue
-        val y0 = nodeY(song.events[a])
-        val y1 = nodeY(song.events[c])
+        val y0 = nodeY(song.events[idx])
+        val y1 = nodeY(song.events[idx + 1])
         val gap = (t1 - t0).toFloat().coerceAtLeast(0.05f)
         val lift = arcLift(gap, pps, boardTop, minOf(y0, y1))
         drawArc(u(t0), y0, u(t1), y1, lift, t0, t1, songTime, spacing, dotR)
@@ -640,21 +723,22 @@ private fun DrawScope.drawMelody(
             ball = bezier(u(t0), y0, u(t1), y1, lift, s)
         }
     }
-    if (ball == null && songTime >= times[nodes.last()]) {
-        val last = nodes.last()
+    if (ball == null && songTime >= times[end - 1]) {
+        val last = end - 1
         ball = Offset(u(times[last]), nodeY(song.events[last]))
     }
     ball?.let { o ->
-        drawCircle(Color.White.copy(alpha = 0.28f), ballR * 1.7f, o)
+        val glow = if (waiting) MuColors.cyan else Color.White
+        drawCircle(glow.copy(alpha = if (waiting) 0.45f else 0.28f), ballR * 1.8f, o)
         drawCircle(Color.Black.copy(alpha = 0.22f), ballR, o + Offset(0f, 2.dp.toPx()))
-        drawCircle(Color.White, ballR, o)
+        drawCircle(if (waiting) MuColors.cyan else Color.White, ballR, o)
     }
 }
 
 private fun DrawScope.arcLift(gapSec: Float, pps: Float, boardTop: Float, y: Float): Float {
-    val wanted = gapSec * pps * 0.42f
-    val room = (y - 8.dp.toPx()).coerceAtLeast(0f)
-    val cap = boardTop * 0.92f
+    val wanted = gapSec * pps * 0.36f
+    val room = (y - boardTop + 26.dp.toPx()).coerceAtLeast(14.dp.toPx())
+    val cap = minOf(boardTop * 0.55f, 88.dp.toPx())
     val hi = minOf(room, cap).coerceAtLeast(14.dp.toPx())
     return wanted.coerceIn(14.dp.toPx(), hi)
 }

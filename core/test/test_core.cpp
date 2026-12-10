@@ -107,13 +107,17 @@ static void testPlay(int sr) {
   std::vector<mu::Judgement> got(64); int n = 0;
   const int block = sr / 100;
   long allocs = 0;
+  double firstJudgedAt = -1.0;
   for (size_t i = 0; i + block <= x.size(); i += block) {
     long a0 = gAllocs.load();
+    int before = n;
     n += pa.process(&x[i], block, (double)i / sr - lead, got.data() + n, 64 - n);
     allocs += gAllocs.load() - a0;
+    if (firstJudgedAt < 0 && n > before && got[before].index == 0) firstJudgedAt = (double)(i + block) / sr - lead;
   }
   n += pa.finish(got.data() + n, 64 - n);
   CHECK(allocs == 0, "@%d Hz: PlayAnalyzer::process made %ld allocations over %zu blocks", sr, allocs, x.size() / block);
+  CHECK(firstJudgedAt > 1.0 && firstJudgedAt < 1.40, "@%d Hz: single note judged quickly at %.3fs (onset ~1.02s, <380ms lag)", sr, firstJudgedAt);
   const char* kinds[] = {"Hit", "Partial", "Wrong", "Miss", "Extra"};
   const char* grades[] = {"Perfect", "Good", "Ok", "-"};
   mu::Judgement byIdx[8]; bool seen[8] = {}; int extras = 0;
@@ -158,6 +162,71 @@ static void testSynth() {
   CHECK(pre == 0.f, "synth: silent before the first note");
   auto q = mu::toInt16(x, 0.9f); int16_t qm = 0; for (auto v : q) qm = std::max<int16_t>(qm, (int16_t)std::abs(v));
   CHECK(std::abs(qm - 29490) < 40, "synth: int16 peak-normalised to 0.9 (%d)", qm);
+  // High-fret tuning check: E5 (MIDI 76 = 659.25 Hz) must be in tune (fractional allpass delay)
+  mu::SynthNote hi; hi.t = 0.05; hi.dur = 0.8; hi.midi = 76; hi.voice = mu::Voice::Pluck;
+  std::vector<float> hx(sr, 0.f);
+  mu::renderNotes(&hi, 1, sr, hx.data(), (long long)hx.size());
+  const float hiHz = tunerHz(hx, sr, (size_t)(0.15 * sr), (size_t)(0.75 * sr));
+  CHECK(std::fabs(hiHz - 659.255f) < 1.5f, "synth: high fret E5 reads %.2f Hz (truth 659.26)", hiHz);
+}
+
+static void testWaitDetector() {
+  const int sr = 48000;
+  mu::WaitDetector wd(sr);
+  const int block = 480;
+  // 1) Single note: wrong note D3 (50) first, then target A2 (45)
+  std::vector<float> x((size_t)(2.2 * sr), 0.f);
+  pluck(x, sr, 0.1, 50, 0.6, 0.7); damp(x, sr, 0.75);
+  pluck(x, sr, 1.0, 45, 0.6, 0.9);
+  noise(x, -55);
+  int target1[1] = {45};
+  wd.setTarget(target1, 1, false);
+  bool sawWrong = false, matched = false; int wrongMidi = -1;
+  long allocs = 0;
+  for (size_t i = 0; i + block <= x.size() && !matched; i += block) {
+    mu::WaitStatus st;
+    long a0 = gAllocs.load();
+    bool u = wd.feed(&x[i], block, st);
+    allocs += gAllocs.load() - a0;
+    if (u) {
+      if (st.matched) matched = true;
+      else if (st.heardAttempt && st.detMidi == 50) { sawWrong = true; wrongMidi = st.detMidi; }
+    }
+  }
+  CHECK(allocs == 0, "WaitDetector::feed made %ld allocations", allocs);
+  CHECK(sawWrong && matched, "WaitDetector single note: saw wrong %d then matched A2", wrongMidi);
+
+  // 2) Repeated note with requireAttack = true: ringing tail must not match until new attack
+  std::vector<float> x2((size_t)(1.8 * sr), 0.f);
+  pluck(x2, sr, 0.0, 45, 0.6, 0.9);  // already ringing
+  pluck(x2, sr, 0.9, 45, 0.7, 0.8);  // fresh attack at 0.9s
+  noise(x2, -55);
+  // Warm up with ringing tail first, then call setTarget(..., requireAttack = true)
+  for (size_t i = 0; i < (size_t)(0.3 * sr); i += block) { mu::WaitStatus st; wd.feed(&x2[i], block, st); }
+  wd.setTarget(target1, 1, true);
+  double matchT = -1.0;
+  for (size_t i = (size_t)(0.3 * sr); i + block <= x2.size(); i += block) {
+    mu::WaitStatus st;
+    if (wd.feed(&x2[i], block, st) && st.matched) { matchT = (double)i / sr; break; }
+  }
+  CHECK(matchT >= 0.88, "WaitDetector requireAttack waited for fresh pluck (matched at %.2fs)", matchT);
+
+  // 3) Chord wait: Cmaj played when Cmaj7 expected -> reports missing B, then Cmaj7 -> matches
+  std::vector<float> xc((size_t)(2.5 * sr), 0.f);
+  strum(xc, sr, 0.1, {48, 52, 55, 60, 64}); damp(xc, sr, 1.0);
+  strum(xc, sr, 1.2, {48, 52, 55, 59, 64});
+  noise(xc, -55);
+  int cmaj7[5] = {48, 52, 55, 59, 64};
+  wd.setTarget(cmaj7, 5, false);
+  bool sawMissingB = false, chordMatched = false;
+  for (size_t i = 0; i + block <= xc.size() && !chordMatched; i += block) {
+    mu::WaitStatus st;
+    if (wd.feed(&xc[i], block, st)) {
+      if (st.matched) chordMatched = true;
+      else if (st.missingPc == 11) sawMissingB = true;
+    }
+  }
+  CHECK(sawMissingB && chordMatched, "WaitDetector chord: saw missing B on C, then matched Cmaj7");
 }
 
 static void testStretch() {
@@ -173,7 +242,7 @@ static void testStretch() {
 }
 
 int main() {
-  testSpsc(); testCalib(); testTuner(); testSynth(); testStretch(); testPlay(48000); testPlay(44100);
+  testSpsc(); testCalib(); testTuner(); testSynth(); testStretch(); testWaitDetector(); testPlay(48000); testPlay(44100);
   std::printf("== %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

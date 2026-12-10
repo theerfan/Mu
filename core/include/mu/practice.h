@@ -88,6 +88,40 @@ class Tuner {
   std::vector<float> win_; int sinceLast_ = 0; long long fed_ = 0;
 };
 
+struct WaitStatus {
+  bool matched = false;       // target note/chord played cleanly
+  bool heardAttempt = false;  // audio was loud enough to evaluate (even if wrong)
+  int32_t detMidi = -1;       // single note: detected MIDI
+  float cents = 0;            // single note: deviation from detMidi
+  float chordScore = -1;      // chord: verifier score
+  int32_t missingPc = -1;     // chord: weakest expected pitch class
+  int32_t extraPc = -1;       // chord: strongest extra pitch class
+};
+
+// Allocation-free Wait Mode detector ("step practice"): holds until the user plays the target note or chord,
+// and reports live wrong-note / missing-note / extra-note feedback while waiting.
+class WaitDetector {
+ public:
+  explicit WaitDetector(int sampleRate);
+  // Set the expected MIDI notes (1 = single note, >= 2 = chord). When requireAttack is true (e.g. repeated
+  // identical note/chord), waits for a fresh onset or silence-to-sound attack before accepting a match.
+  void setTarget(const int* midis, int n, bool requireAttack = false);
+  // Feed mic samples. Returns true whenever a new evaluation result is written to out.
+  bool feed(const float* x, int n, WaitStatus& out);
+  gdsp::ChordVerifier& verifier() { return cv_; }
+ private:
+  int sr_, yinW_, yinHop_, odHop_;
+  gdsp::YinPitch yin_;
+  gdsp::OnsetDetector od_;
+  gdsp::ChordVerifier cv_;
+  int target_[kMaxNotesPerEvent] = {}; int nTarget_ = 0;
+  bool requireAttack_ = false, sawAttack_ = false, wasQuiet_ = false;
+  std::vector<float> hist_; long long histMask_ = 0;
+  std::vector<float> seg_, hopBuf_; int hopFill_ = 0;
+  long long total_ = 0, sinceEval_ = 0, lastOnset_ = -1000000;
+  int hitStreak_ = 0;
+};
+
 // Collects onset times (song timeline) from a mic stream, e.g. during calibration.
 class OnsetCollector {
  public:

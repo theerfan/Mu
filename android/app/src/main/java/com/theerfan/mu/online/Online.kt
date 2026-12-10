@@ -126,7 +126,7 @@ object SongsterrApi {
 
 /** Songsterr track JSON (measures → voices → beats → notes, durations as fractions of a whole note) → Mu song. */
 object SongsterrConverter {
-    private class Note(val q: Double, val durQ: Double, val string: Int, val fret: Int, val tech: List<JsonElement>, val chord: String?)
+    private class Note(val q: Double, var durQ: Double, val string: Int, val fret: Int, val tech: List<JsonElement>, val chord: String?)
 
     private class Parsed(val notes: List<Note>, val tempo: List<TempoPoint>, val sigs: List<TimeSig>, val sections: List<Pair<String, Double>>, val endQ: Double)
 
@@ -151,22 +151,42 @@ object SongsterrConverter {
         val notes = ArrayList<Note>()
         val legatoNext = HashMap<Int, String>()   // string → technique for the next note on it (hammer/pull/slide)
         val lastFret = HashMap<Int, Int>()
+        val lastNoteByString = HashMap<Int, Note>()
         for ((mi, m) in measures.withIndex()) for (v in m.arr("voices").orEmpty()) {
             var bq = starts[mi]
             for (b in v.jsonObject.arr("beats").orEmpty()) {
                 val bo = b.jsonObject
                 val d = bo.arr("duration")
-                val durQ = if (d != null && d.size == 2) 4.0 * (d[0].jsonPrimitive.doubleOrNull ?: 1.0) / (d[1].jsonPrimitive.doubleOrNull ?: 4.0) else 1.0
-                if (!bo.bool("rest")) {
+                val dNum = d?.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: 1.0
+                val dDen = d?.getOrNull(1)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: 4.0
+                val durQ = if (d != null && d.size == 2) 4.0 * dNum / dDen else 1.0
+                val isGrace = bo.str("graceNote") != null || bo.bool("graceNote")
+                val noteDurQ = if (isGrace) minOf(durQ, 0.125) else durQ
+                // Grace notes sit just ahead of the beat without advancing the measure cursor (avoiding measure desync
+                // and avoiding colliding with the main beat's notes on the same string).
+                val noteQ = if (isGrace) (bq - minOf(durQ, 0.0625)).coerceAtLeast(0.0) else bq
+                if (!bo.bool("rest") && (!isGrace || bq > 0.01)) {
                     val chord = bo.obj("chord")?.str("text")?.takeIf { it.isNotBlank() }
                     val beatTech = buildList<JsonElement> {
                         if (bo.bool("palmMute")) add(JsonPrimitive("palm_mute"))
                         when (bo.str("pickStroke") ?: bo.obj("brushStroke")?.str("direction")) { "down" -> add(JsonPrimitive("strum_down")); "up" -> add(JsonPrimitive("strum_up")) }
                     }
-                    for (n in bo.arr("notes").orEmpty()) {
-                        val no = n.jsonObject
-                        if (no.bool("rest") || no.bool("tie") || (no.bool("dead") && !drums)) continue
-                        val s = (no.dbl("string") ?: continue).toInt(); val fret = no.int("fret") ?: continue
+                    val rawNotes = bo.arr("notes").orEmpty().map { it.jsonObject }
+                    val hasFresh = rawNotes.any { no -> !no.bool("rest") && !no.bool("tie") && (!no.bool("dead") || drums) }
+                    val keepTiedInChord = !drums && hasFresh && (chord != null || rawNotes.count { !it.bool("rest") } >= 3)
+                    for (no in rawNotes) {
+                        if (no.bool("rest") || (no.bool("dead") && !drums)) continue
+                        val s = no.dbl("string")?.toInt() ?: if (drums) -1 else continue
+                        val fret = no.int("fret") ?: continue
+                        if (no.bool("tie")) {
+                            lastNoteByString[s]?.let { prev -> prev.durQ += noteDurQ }
+                            // If a new chord strum rings alongside still-tied strings (e.g. Wonderwall Dsus4),
+                            // include the tied strings in the beat's chord voicing so diagram & scorer see the full chord.
+                            if (keepTiedInChord) {
+                                notes += Note(noteQ, noteDurQ, s, fret, emptyList(), chord)
+                            }
+                            continue
+                        }
                         val tech = ArrayList<JsonElement>(beatTech)
                         legatoNext.remove(s)?.let { t -> tech += JsonPrimitive(if (t == "hp") (if (fret < (lastFret[s] ?: fret)) "pull" else "hammer") else t) }
                         if (no.bool("hp")) legatoNext[s] = "hp"
@@ -175,10 +195,12 @@ object SongsterrConverter {
                         if (no.str("leftHandVibrato") != null || no.bool("vibrato")) tech += JsonPrimitive("vibrato")
                         if (no.bool("harmonic") || no.str("harmonic") != null) tech += JsonPrimitive("harmonic")
                         lastFret[s] = fret
-                        notes += Note(bq, durQ, s, fret, tech, chord)
+                        val created = Note(noteQ, noteDurQ, s, fret, tech, chord)
+                        lastNoteByString[s] = created
+                        notes += created
                     }
                 }
-                bq += durQ
+                if (!isGrace) bq += durQ
             }
         }
         return Parsed(notes.sortedBy { it.q }, tempo, sigs.ifEmpty { listOf(TimeSig(0, 4, 4)) }, sections, endQ)
@@ -193,6 +215,8 @@ object SongsterrConverter {
         fun sec(q: Double) = Timing.beatToSec(p.tempo, q)
         val byTime = p.notes.groupBy { Math.round(it.q * 960) }.toSortedMap()
         val qs = byTime.keys.map { it / 960.0 }
+        var activeChordName: String? = null
+        var activeChordPcs: Set<Int>? = null
         val events = byTime.values.mapIndexed { i, ns ->
             val q = qs[i]
             val notes = ns.distinctBy { it.string }.filter { it.string in 0 until strings }.sortedBy { it.string }.map { n ->
@@ -201,7 +225,14 @@ object SongsterrConverter {
             }
             val evTech = if (ns.size > 1) ns.flatMap { it.tech }.filter { it is JsonPrimitive && it.content.startsWith("strum") }.distinct() else ns.first().tech
             val dq = ns.maxOf { it.durQ }
-            SongEvent(t = sec(q), dur = sec(q + dq) - sec(q), chord = ns.firstNotNullOfOrNull { it.chord }, notes = notes, tech = evTech)
+            val explicitChord = ns.firstNotNullOfOrNull { it.chord }
+            val pcs = if (notes.size >= 2) notes.map { it.midi % 12 }.toSet() else null
+            val chordName = when {
+                explicitChord != null -> { activeChordName = explicitChord; activeChordPcs = pcs; explicitChord }
+                pcs != null && pcs == activeChordPcs -> activeChordName
+                else -> { if (pcs != null) { activeChordName = null; activeChordPcs = null }; null }
+            }
+            SongEvent(t = sec(q), dur = sec(q + dq) - sec(q), chord = chordName, notes = notes, tech = evTech)
         }.filter { it.notes.isNotEmpty() }
         val end = sec(p.endQ)
         val parts = others.mapNotNull { (t, js) ->

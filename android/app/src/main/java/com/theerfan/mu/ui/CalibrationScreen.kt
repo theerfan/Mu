@@ -75,39 +75,53 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             var beatPulse by remember { mutableFloatStateOf(0f) }
             var status by remember { mutableStateOf(DoubleArray(14)) }
             var details by remember { mutableStateOf(false) }
-            LaunchedEffect(ready) { while (ready && isActive) { status = AudioSession.status(); route = AudioRoute.current(context); delay(500) } }
+            LaunchedEffect(ready) {
+                while (ready && isActive) {
+                    AudioSession.reconnectIfNeeded(context)
+                    status = AudioSession.status()
+                    route = AudioRoute.current(context)
+                    delay(500)
+                }
+            }
 
             fun run(mode: CalMode) = scope.launch {
                 running = mode; success = null
-                val beat = if (mode == CalMode.LOOPBACK) 0.5 else 60.0 / 90.0
-                val count = if (mode == CalMode.LOOPBACK) 12 else 16
-                val countIn = if (mode == CalMode.LOOPBACK) 0 else 4
-                val times = DoubleArray(countIn + count) { (it - countIn) * beat }
-                val accents = BooleanArray(times.size) { mode == CalMode.LOOPBACK || it < countIn || (it - countIn) % 4 == 0 }
-                val refs = DoubleArray(count) { it * beat }
-                message = if (mode == CalMode.LOOPBACK) "Listening to the clicks… keep quiet" else "Count-in… then strum muted strings on every click"
-                NativeAudio.startClicks(times, accents, 0.6 + countIn * beat, if (mode == CalMode.LOOPBACK) 0.9f else 0.5f, true)
-                val end = refs.last() + 0.8
-                while (isActive) {
-                    val t = NativeAudio.songTime()
-                    if (t > end) break
-                    val ph = ((t + 10 * beat) % beat) / beat
-                    beatPulse = if (t > -countIn * beat - 0.05) (1f - (ph * 4).toFloat()).coerceIn(0f, 1f) else 0f
-                    if (mode == CalMode.TAP && t >= 0) message = "Strum on every click (${(t / beat).toInt().coerceAtMost(count - 1) + 1}/$count)"
-                    delay(16)
+                try {
+                    val beat = if (mode == CalMode.LOOPBACK) 0.5 else 60.0 / 90.0
+                    val count = if (mode == CalMode.LOOPBACK) 12 else 16
+                    val countIn = if (mode == CalMode.LOOPBACK) 0 else 4
+                    val times = DoubleArray(countIn + count) { (it - countIn) * beat }
+                    val accents = BooleanArray(times.size) { mode == CalMode.LOOPBACK || it < countIn || (it - countIn) % 4 == 0 }
+                    val refs = DoubleArray(count) { it * beat }
+                    message = if (mode == CalMode.LOOPBACK) "Listening to the clicks… keep quiet" else "Count-in… then strum muted strings on every click"
+                    NativeAudio.startClicks(times, accents, 0.6 + countIn * beat, if (mode == CalMode.LOOPBACK) 0.9f else 0.5f, true)
+                    val end = refs.last() + 0.8
+                    while (isActive) {
+                        val t = NativeAudio.songTime()
+                        if (t > end) break
+                        val ph = (((t % beat) + beat) % beat) / beat
+                        beatPulse = if (t > -countIn * beat - 0.05) (1f - (ph * 4).toFloat()).coerceIn(0f, 1f) else 0f
+                        if (mode == CalMode.TAP && t >= 0) message = "Strum on every click (${(t / beat).toInt().coerceAtMost(count - 1) + 1}/$count)"
+                        delay(16)
+                    }
+                    beatPulse = 0f
+                    val det = DoubleArray(512); val n = NativeAudio.onsets(det)
+                    NativeAudio.stopAll()
+                    // Tap-along uses 330 ms max distance (half a 90 BPM beat) so Bluetooth headphones (150–300 ms) pass.
+                    val r = NativeAudio.robustOffset(det.copyOf(n), refs, if (mode == CalMode.LOOPBACK) 0.15 else 0.33)
+                    success = r[0] > 0.5f
+                    message = if (r[0] > 0.5f) {
+                        if (mode == CalMode.LOOPBACK) store.setLoopback(route, r[1]) else store.setTap(route, r[1])
+                        NativeAudio.setUserOffsetMs(store.effective(route))
+                        "Offset %+.1f ms (spread ±%.1f ms, %d/%d clicks matched)".format(r[1], r[2], r[3].toInt(), r[4].toInt())
+                    } else "Not enough clicks detected (%d/%d). %s".format(r[3].toInt(), r[4].toInt(),
+                        if (mode == CalMode.LOOPBACK) "Turn the volume up and use the speaker." else "Strum a bit harder, right on the click.")
+                    version++
+                } finally {
+                    NativeAudio.stopAll()
+                    beatPulse = 0f
+                    running = null
                 }
-                beatPulse = 0f
-                val det = DoubleArray(512); val n = NativeAudio.onsets(det)
-                NativeAudio.stopAll()
-                val r = NativeAudio.robustOffset(det.copyOf(n), refs, if (mode == CalMode.LOOPBACK) 0.15 else 0.25)
-                success = r[0] > 0.5f
-                message = if (r[0] > 0.5f) {
-                    if (mode == CalMode.LOOPBACK) store.setLoopback(route, r[1]) else store.setTap(route, r[1])
-                    NativeAudio.setUserOffsetMs(store.effective(route))
-                    "Offset %+.1f ms (spread ±%.1f ms, %d/%d clicks matched)".format(r[1], r[2], r[3].toInt(), r[4].toInt())
-                } else "Not enough clicks detected (%d/%d). %s".format(r[3].toInt(), r[4].toInt(),
-                    if (mode == CalMode.LOOPBACK) "Turn the volume up and use the speaker." else "Strum a bit harder, right on the click.")
-                running = null; version++
             }
 
             if (error != null) Banner(error, MuColors.wrong)

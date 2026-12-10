@@ -27,36 +27,43 @@ AudioEngine::~AudioEngine() { close(); }
 
 int AudioEngine::open(bool unprocessed) {
   close();
-  oboe::AudioStreamBuilder ob;
-  ob.setDirection(oboe::Direction::Output)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-      ->setSharingMode(oboe::SharingMode::Exclusive)->setFormat(oboe::AudioFormat::Float)
-      ->setChannelCount(oboe::ChannelCount::Mono)->setUsage(oboe::Usage::Game)
-      ->setContentType(oboe::ContentType::Music)->setDataCallback(this)->setErrorCallback(this);
-  oboe::Result r = ob.openStream(out_);
+  auto openOut = [&](oboe::SharingMode mode) {
+    oboe::AudioStreamBuilder ob;
+    ob.setDirection(oboe::Direction::Output)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setSharingMode(mode)->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(oboe::ChannelCount::Mono)->setUsage(oboe::Usage::Game)
+        ->setContentType(oboe::ContentType::Music)->setDataCallback(this)->setErrorCallback(this);
+    return ob.openStream(out_);
+  };
+  oboe::Result r = openOut(oboe::SharingMode::Exclusive);
+  if (r != oboe::Result::OK) r = openOut(oboe::SharingMode::Shared);
   if (r != oboe::Result::OK) { LOGW("output open failed: %s", oboe::convertToText(r)); return (int)r; }
-  sr_ = out_->getSampleRate();
+  const int sr = out_->getSampleRate();
+  sr_.store(sr, std::memory_order_release);
   out_->setBufferSizeInFrames(out_->getFramesPerBurst() * 2);
   outBufferFrames_ = out_->getBufferSizeInFrames();
-  auto openIn = [&](oboe::InputPreset preset) {
+  auto openIn = [&](oboe::InputPreset preset, oboe::SharingMode mode) {
     oboe::AudioStreamBuilder ib;
     ib.setDirection(oboe::Direction::Input)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Exclusive)->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Mono)->setSampleRate(sr_)
+        ->setSharingMode(mode)->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(oboe::ChannelCount::Mono)->setSampleRate(sr)
         ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
         ->setInputPreset(preset)->setSessionId(oboe::SessionId::Allocate);
     return ib.openStream(in_);
   };
-  r = openIn(unprocessed ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceRecognition);
-  if (r != oboe::Result::OK && unprocessed) r = openIn(oboe::InputPreset::VoiceRecognition);
+  r = openIn(unprocessed ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
+  if (r != oboe::Result::OK && unprocessed) r = openIn(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
+  if (r != oboe::Result::OK) r = openIn(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Shared);
   if (r != oboe::Result::OK) { LOGW("input open failed: %s", oboe::convertToText(r)); out_->close(); out_.reset(); return (int)r; }
   inputPreset_ = (int)in_->getInputPreset(); sessionId_ = (int)in_->getSessionId();
   inBuf_.assign(8192, 0.f);
-  makeClick(clickHi_, sr_, 1760.f); makeClick(clickLo_, sr_, 1175.f);
-  play_ = std::make_unique<PlayAnalyzer>(sr_);
-  tuner_ = std::make_unique<Tuner>(sr_);
-  collector_ = std::make_unique<OnsetCollector>(sr_);
-  LOGI("opened: sr=%d outBurst=%d outBuf=%d inPreset=%d session=%d", sr_, out_->getFramesPerBurst(), outBufferFrames_, inputPreset_, sessionId_);
-  return sr_;
+  makeClick(clickHi_, sr, 1760.f); makeClick(clickLo_, sr, 1175.f);
+  play_ = std::make_unique<PlayAnalyzer>(sr);
+  tuner_ = std::make_unique<Tuner>(sr);
+  collector_ = std::make_unique<OnsetCollector>(sr);
+  waiter_ = std::make_unique<WaitDetector>(sr);
+  LOGI("opened: sr=%d outBurst=%d outBuf=%d inPreset=%d session=%d", sr, out_->getFramesPerBurst(), outBufferFrames_, inputPreset_, sessionId_);
+  return sr;
 }
 
 bool AudioEngine::start() {
@@ -64,7 +71,10 @@ bool AudioEngine::start() {
   stop();
   disconnected_.store(false); inCounter_ = 0; analysisCounter_ = 0;
   framesWritten_ = out_->getFramesWritten();  // stream counters continue across stop/start; the clock follows them
-  framesWrittenA_.store(framesWritten_); inOffset_.store(0); tsValid_.store(false); activeBank_.store(-1); clickBank_ = -1;
+  framesWrittenA_.store(framesWritten_, std::memory_order_release);
+  inOffset_.store(in_->getFramesRead(), std::memory_order_release);
+  tsValid_.store(false); activeBank_.store(-1); clickBank_ = -1; backingPlaying_.store(false);
+  bandG_ = 0.f; guideG_ = 0.f;
   requestedMode_.store(0); activeMode_.store(0);
   ring_.clear();
   running_.store(true);
@@ -87,7 +97,7 @@ void AudioEngine::close() {
 }
 
 EngineStatus AudioEngine::status() {
-  EngineStatus s; s.sampleRate = sr_; s.outBufferFrames = outBufferFrames_; s.inputPreset = inputPreset_; s.sessionId = sessionId_;
+  EngineStatus s; s.sampleRate = sampleRate(); s.outBufferFrames = outBufferFrames_; s.inputPreset = inputPreset_; s.sessionId = sessionId_;
   s.framesWritten = framesWrittenA_.load(); s.droppedSamples = (long long)ring_.dropped();
   s.timestampsValid = tsValid_.load(); s.disconnected = disconnected_.load();
   if (out_) {
@@ -103,16 +113,25 @@ EngineStatus AudioEngine::status() {
   return s;
 }
 
+void AudioEngine::waitCallbackIdle() {
+  for (int i = 0; i < 200 && inCallback_.load(std::memory_order_acquire) > 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 // ---------------- audio callback (real-time) ----------------
 oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* data, int32_t frames) {
+  inCallback_.fetch_add(1, std::memory_order_acq_rel);
   float* o = static_cast<float*>(data);
   if (in_) {
     auto res = in_->read(inBuf_.data(), std::min<int32_t>(frames * 2, (int32_t)inBuf_.size()), 0);
     if (res && res.value() > 0) {
       const int n = res.value();
-      inCounter_ += (long long)ring_.push(inBuf_.data(), (size_t)n);
       const long long fr = in_->getFramesRead();
-      inOffset_.store(fr - inCounter_, std::memory_order_relaxed);
+      const size_t pushed = ring_.push(inBuf_.data(), (size_t)n);
+      inCounter_ += (long long)pushed;
+      if ((int)pushed < n) {
+        inOffset_.store(fr - inCounter_, std::memory_order_release);
+      }
       pairSeq_.fetch_add(1, std::memory_order_acq_rel);
       pairIn_.store(fr, std::memory_order_relaxed); pairOut_.store(framesWritten_, std::memory_order_relaxed);
       pairSeq_.fetch_add(1, std::memory_order_acq_rel);
@@ -124,10 +143,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
   const long long* cf = bank >= 0 ? clickFrame_[bank].data() : nullptr;
   const uint8_t* ca = bank >= 0 ? clickAccent_[bank].data() : nullptr;
   const float gain = clickGain_.load(std::memory_order_relaxed);
-  const bool backing = backingReady_.load(std::memory_order_acquire) && backingPlaying_.load(std::memory_order_relaxed);
-  const long long bOrigin = songStartFrame_.load(std::memory_order_relaxed) - backingPreroll_;
+
+  const int bBank = backingBank_.load(std::memory_order_acquire);
+  const bool backing = bBank >= 0 && backingPlaying_.load(std::memory_order_acquire);
+  const long long bOrigin = backing ? (songStartFrame_.load(std::memory_order_relaxed) - backingPreroll_[bBank]) : 0;
+  const long long bStart = backingStartFrame_.load(std::memory_order_relaxed);
   const float bT = bandGain_.load(std::memory_order_relaxed), gT = guideGain_.load(std::memory_order_relaxed);
-  const long long nBand = (long long)band_.size(), nGuide = (long long)guide_.size();
+  const int16_t* bPtr = backing ? band_[bBank].data() : nullptr;
+  const int16_t* gPtr = backing ? guide_[bBank].data() : nullptr;
+  const long long nBand = backing ? (long long)band_[bBank].size() : 0;
+  const long long nGuide = backing ? (long long)guide_[bBank].size() : 0;
+
   for (int i = 0; i < frames; ++i) {
     const long long f = framesWritten_ + i;
     while (clickCursor_ < cnt && cf[clickCursor_] <= f) {
@@ -139,16 +165,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
     }
     float s = 0.f;
     if (clickWave_ && clickPos_ < clickLen_) s = clickWave_[clickPos_++] * clickAmp_;
-    if (backing) {
+    if (backing && f >= bStart) {
       bandG_ += 0.0005f * (bT - bandG_); guideG_ += 0.0005f * (gT - guideG_);   // ~40 ms glide, no zipper noise
       const long long k = f - bOrigin;
-      if (k >= 0 && k < nBand) s += band_[(size_t)k] * (bandG_ / 32768.f);
-      if (k >= 0 && k < nGuide) s += guide_[(size_t)k] * (guideG_ / 32768.f);
+      if (k >= 0 && k < nBand) s += bPtr[k] * (bandG_ / 32768.f);
+      if (k >= 0 && k < nGuide) s += gPtr[k] * (guideG_ / 32768.f);
     }
     o[i] = std::max(-1.f, std::min(1.f, s));
   }
   framesWritten_ += frames;
   framesWrittenA_.store(framesWritten_, std::memory_order_release);
+  inCallback_.fetch_sub(1, std::memory_order_acq_rel);
   return oboe::DataCallbackResult::Continue;
 }
 
@@ -170,6 +197,7 @@ void AudioEngine::refreshTimestamps() {
 
 // Output frame (presentation timeline) at which input frame streamIdx was captured.
 double AudioEngine::outputFrameOfInput(long long streamIdx) {
+  const int sr = sampleRate();
   if (tsValid_.load()) {
     long long ip, in, op, on; unsigned s0, s1;
     do {
@@ -178,8 +206,9 @@ double AudioEngine::outputFrameOfInput(long long streamIdx) {
       op = outTsPos_.load(std::memory_order_relaxed); on = outTsNs_.load(std::memory_order_relaxed);
       s1 = tsSeq_.load(std::memory_order_acquire);
     } while (s0 != s1 || (s0 & 1));
-    const double ns = (double)in + (double)(streamIdx - ip) * 1e9 / sr_;
-    return (double)op + (ns - (double)on) * sr_ / 1e9;
+    // Subtract CLOCK_MONOTONIC timestamps as 64-bit integers first to avoid float cancellation on long-uptime devices.
+    const double dtNs = (double)(in - on) + (double)(streamIdx - ip) * 1e9 / sr;
+    return (double)op + dtNs * sr / 1e9;
   }
   // Fallback without timestamps: the input frame read in the callback that wrote output frame pairOut is
   // heard about one output buffer later. Latency calibration absorbs the remaining error.
@@ -193,6 +222,8 @@ double AudioEngine::outputFrameOfInput(long long streamIdx) {
 }
 
 double AudioEngine::songTime() {
+  const int sr = sampleRate();
+  if (sr <= 0) return 0.0;
   const long long start = songStartFrame_.load();
   double of;
   if (tsValid_.load()) {
@@ -202,11 +233,11 @@ double AudioEngine::songTime() {
       op = outTsPos_.load(std::memory_order_relaxed); on = outTsNs_.load(std::memory_order_relaxed);
       s1 = tsSeq_.load(std::memory_order_acquire);
     } while (s0 != s1 || (s0 & 1));
-    of = (double)op + (double)(nowNs() - on) * sr_ / 1e9;
+    of = (double)op + (double)(nowNs() - on) * sr / 1e9;
   } else {
     of = (double)(framesWrittenA_.load() - outBufferFrames_);
   }
-  return (of - (double)start) / sr_;
+  return (of - (double)start) / sr;
 }
 
 // ---------------- analysis thread ----------------
@@ -221,20 +252,38 @@ void AudioEngine::analysisLoop() {
     if (now - lastTs > std::chrono::milliseconds(50)) { refreshTimestamps(); lastTs = now; }
     const size_t n = ring_.pop(buf.data(), buf.size());
     if (n == 0) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
-    const long long streamIdx = analysisCounter_ + inOffset_.load(std::memory_order_relaxed);
+    const long long streamIdx = analysisCounter_ + inOffset_.load(std::memory_order_acquire);
     analysisCounter_ += (long long)n;
     const Mode mode = (Mode)req;
     if (mode == Mode::Idle) continue;
     if (mode == Mode::Tuner) {
+      if (!tuner_) continue;
       gdsp::PitchResult p; float db = -100;
       if (tuner_->feed(buf.data(), (int)n, p, db)) {
         tFreq_.store(p.freqHz); tConf_.store(p.confidence); tDb_.store(db); tVoiced_.store(p.voiced);
       }
       continue;
     }
-    double t0 = (outputFrameOfInput(streamIdx) - (double)songStartFrame_.load()) / sr_;
-    if (mode == Mode::Calibrate) collector_->process(buf.data(), (int)n, t0);
-    else if (mode == Mode::Play) {
+    if (mode == Mode::Wait) {
+      if (!waiter_) continue;
+      WaitStatus ws;
+      if (waiter_->feed(buf.data(), (int)n, ws)) {
+        wMatched_.store(ws.matched, std::memory_order_relaxed);
+        wHeard_.store(ws.heardAttempt, std::memory_order_relaxed);
+        wMidi_.store(ws.detMidi, std::memory_order_relaxed);
+        wCents_.store(ws.cents, std::memory_order_relaxed);
+        wMissing_.store(ws.missingPc, std::memory_order_relaxed);
+        wExtra_.store(ws.extraPc, std::memory_order_relaxed);
+        waitSeq_.fetch_add(1, std::memory_order_release);
+      }
+      continue;
+    }
+    const int sr = sampleRate();
+    double t0 = (outputFrameOfInput(streamIdx) - (double)songStartFrame_.load()) / sr;
+    if (mode == Mode::Calibrate) {
+      if (collector_) collector_->process(buf.data(), (int)n, t0);
+    } else if (mode == Mode::Play) {
+      if (!play_) continue;
       t0 -= userOffsetSec_.load();
       const int k = play_->process(buf.data(), (int)n, t0, js.data(), (int)js.size());
       if (k > 0) judgements_.push(js.data(), (size_t)k);
@@ -256,63 +305,110 @@ bool AudioEngine::setModeSync(Mode m) {
 
 // ---------------- UI commands ----------------
 void AudioEngine::scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain) {
-  static auto lastPublish = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-  if (std::chrono::steady_clock::now() - lastPublish < std::chrono::milliseconds(60))
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // old bank no longer read by the callback
-  const int cur = activeBank_.load(), bank = cur == 0 ? 1 : 0;
+  const int cur = activeBank_.load(std::memory_order_acquire);
+  const int bank = cur == 0 ? 1 : 0;
+  // Ensure any callback still reading `bank` (if we switched rapidly) has finished before we overwrite it.
+  if (cur != -1) waitCallbackIdle();
+  const int sr = sampleRate();
   n = std::min(n, kMaxClicks);
   for (int i = 0; i < n; ++i) {
-    clickFrame_[bank][i] = songStart + (long long)std::llround(t[i] * sr_);
+    clickFrame_[bank][i] = songStart + (long long)std::llround(t[i] * sr);
     clickAccent_[bank][i] = accent[i] ? 1 : 0;
   }
   clickCount_[bank].store(n, std::memory_order_release);
   clickGain_.store(gain);
   activeBank_.store(bank, std::memory_order_release);
-  lastPublish = std::chrono::steady_clock::now();
 }
 
 void AudioEngine::setBacking(std::vector<int16_t>&& band, std::vector<int16_t>&& guide, double prerollSec) {
-  backingReady_.store(false, std::memory_order_release);
-  std::this_thread::sleep_for(std::chrono::milliseconds(60));  // the callback has stopped reading the old tracks
-  band_ = std::move(band); guide_ = std::move(guide); backingPreroll_ = (long long)std::llround(prerollSec * sr_);
+  const int cur = backingBank_.load(std::memory_order_acquire);
+  const int next = cur == 0 ? 1 : 0;
+  // Write into the inactive bank; wait for any callback that might still hold the previous bank index to finish.
+  backingPlaying_.store(false, std::memory_order_release);
+  waitCallbackIdle();
+  band_[next] = std::move(band);
+  guide_[next] = std::move(guide);
+  backingPreroll_[next] = (long long)std::llround(prerollSec * sampleRate());
   bandG_ = guideG_ = 0.f;
-  backingReady_.store(true, std::memory_order_release);
+  backingBank_.store(next, std::memory_order_release);
 }
 
-void AudioEngine::startTuner() { setModeSync(Mode::Idle); setModeSync(Mode::Tuner); }
+void AudioEngine::startTuner() {
+  if (!tuner_) return;
+  activeBank_.store(-1, std::memory_order_release);
+  backingPlaying_.store(false, std::memory_order_release);
+  setModeSync(Mode::Idle);
+  setModeSync(Mode::Tuner);
+}
 
 bool AudioEngine::tuner(float out[4]) {
   out[0] = tFreq_.load(); out[1] = tConf_.load(); out[2] = tDb_.load(); out[3] = tVoiced_.load() ? 1.f : 0.f;
   return activeMode_.load() == (int)Mode::Tuner;
 }
 
+void AudioEngine::startWait(const int* midis, int n, bool requireAttack) {
+  if (!waiter_ || !running_.load()) return;
+  activeBank_.store(-1, std::memory_order_release);
+  backingPlaying_.store(false, std::memory_order_release);
+  setModeSync(Mode::Idle);
+  waiter_->setTarget(midis, n, requireAttack);
+  wMatched_.store(false, std::memory_order_relaxed);
+  wHeard_.store(false, std::memory_order_relaxed);
+  wMidi_.store(-1, std::memory_order_relaxed);
+  wCents_.store(0.f, std::memory_order_relaxed);
+  wMissing_.store(-1, std::memory_order_relaxed);
+  wExtra_.store(-1, std::memory_order_relaxed);
+  waitSeq_.fetch_add(1, std::memory_order_release);
+  setModeSync(Mode::Wait);
+}
+
+bool AudioEngine::pollWait(float out[7]) {
+  const unsigned seq = waitSeq_.load(std::memory_order_acquire);
+  out[0] = wMatched_.load(std::memory_order_relaxed) ? 1.f : 0.f;
+  out[1] = wHeard_.load(std::memory_order_relaxed) ? 1.f : 0.f;
+  out[2] = (float)wMidi_.load(std::memory_order_relaxed);
+  out[3] = wCents_.load(std::memory_order_relaxed);
+  out[4] = (float)wMissing_.load(std::memory_order_relaxed);
+  out[5] = (float)wExtra_.load(std::memory_order_relaxed);
+  out[6] = (float)seq;
+  return activeMode_.load(std::memory_order_acquire) == (int)Mode::Wait;
+}
+
 void AudioEngine::startClicks(const double* t, const bool* accent, int n, double leadInSec, float gain, bool collect) {
   setModeSync(Mode::Idle);
-  const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr_);
+  const int sr = sampleRate();
+  const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
   songStartFrame_.store(start);
-  backingPlaying_.store(false);
+  backingPlaying_.store(false, std::memory_order_release);
   scheduleClicks(t, accent, n, start, gain);
-  if (collect) { collector_->reset(); setModeSync(Mode::Calibrate); }
+  if (collect && collector_) { collector_->reset(); setModeSync(Mode::Calibrate); }
 }
 
 int AudioEngine::onsets(double* out, int max) {
   setModeSync(Mode::Idle);
+  if (!collector_ || max <= 0) return 0;
   const int n = std::min(max, collector_->count());
   std::copy(collector_->onsets(), collector_->onsets() + n, out);
   return n;
 }
 
-void AudioEngine::loadSong(const ExpectedEvent* ev, int n) { setModeSync(Mode::Idle); play_->setSong(ev, n); }
+void AudioEngine::loadSong(const ExpectedEvent* ev, int n) {
+  setModeSync(Mode::Idle);
+  if (play_) play_->setSong(ev, n);
+}
 
-bool AudioEngine::startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float gain) {
-  if (!running_.load()) return false;
+bool AudioEngine::startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float gain,
+                            double muteBackingBeforeSec) {
+  if (!running_.load() || !play_) return false;
   setModeSync(Mode::Idle);
   play_->reset();
   judgements_.clear();
-  const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr_);
+  const int sr = sampleRate();
+  const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
   songStartFrame_.store(start);
+  backingStartFrame_.store(start + (long long)std::llround(muteBackingBeforeSec * sr));
   scheduleClicks(clickT, accent, n, start, gain);
-  backingPlaying_.store(true);
+  backingPlaying_.store(true, std::memory_order_release);
   return setModeSync(Mode::Play);
 }
 
@@ -320,10 +416,16 @@ int AudioEngine::poll(Judgement* out, int max) { return (int)judgements_.pop(out
 
 int AudioEngine::finishPlay(Judgement* out, int max) {
   setModeSync(Mode::Idle);
+  if (max <= 0) return 0;
   int k = (int)judgements_.pop(out, (size_t)max);
+  if (!play_) return k;
   return k + play_->finish(out + k, max - k);
 }
 
-void AudioEngine::stopAll() { activeBank_.store(-1, std::memory_order_release); backingPlaying_.store(false); setModeSync(Mode::Idle); }
+void AudioEngine::stopAll() {
+  activeBank_.store(-1, std::memory_order_release);
+  backingPlaying_.store(false, std::memory_order_release);
+  setModeSync(Mode::Idle);
+}
 
 }  // namespace mu
