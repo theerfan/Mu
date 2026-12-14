@@ -26,6 +26,12 @@ object NativeAudio {
     external fun robustOffset(detected: DoubleArray, refs: DoubleArray, maxDistSec: Double): FloatArray
     external fun loadSong(times: DoubleArray, counts: IntArray, midis: IntArray)
     external fun startPlay(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double = -100.0): Boolean
+    /** Singing mode: streams ~60 Hz VocalFrames while playing optional clicks & prerendered piano/band backing. */
+    external fun startVocal(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double, withBacking: Boolean): Boolean
+    /** Fills out with up to out.size/6 VocalFrames [songTime, freqHz, midi, confidence, rmsDb, voiced]. */
+    external fun pollVocal(out: FloatArray): Int
+    /** Plays an instant warm reference tone (non-blocking, allocation-free on audio thread). */
+    external fun playTone(freqHz: Float, durSec: Float, gain: Float)
     /** Fills out with up to out.size/10 judgements (see play.Judgement.unpack); returns the count. */
     external fun poll(out: FloatArray): Int
     external fun finishPlay(out: FloatArray): Int

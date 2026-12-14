@@ -62,6 +62,7 @@ int AudioEngine::open(bool unprocessed) {
   tuner_ = std::make_unique<Tuner>(sr);
   collector_ = std::make_unique<OnsetCollector>(sr);
   waiter_ = std::make_unique<WaitDetector>(sr);
+  vocal_ = std::make_unique<VocalTracker>(sr);
   LOGI("opened: sr=%d outBurst=%d outBuf=%d inPreset=%d session=%d", sr, out_->getFramesPerBurst(), outBufferFrames_, inputPreset_, sessionId_);
   return sr;
 }
@@ -154,6 +155,18 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
   const long long nBand = backing ? (long long)band_[bBank].size() : 0;
   const long long nGuide = backing ? (long long)guide_[bBank].size() : 0;
 
+  const float* bPtrDummy = nullptr; (void)bPtrDummy;
+  const unsigned tSeq = toneSeq_.load(std::memory_order_acquire);
+  if (tSeq != toneSeenSeq_) {
+    toneSeenSeq_ = tSeq;
+    toneFreq_ = toneReqFreq_.load(std::memory_order_relaxed);
+    toneGain_ = toneReqGain_.load(std::memory_order_relaxed);
+    toneTotal_ = std::max(1, (int)(toneReqDur_.load(std::memory_order_relaxed) * sampleRate()));
+    tonePos_ = 0;
+    tonePhase_ = 0.0;
+  }
+  const double toneSr = (double)sampleRate();
+
   for (int i = 0; i < frames; ++i) {
     const long long f = framesWritten_ + i;
     while (clickCursor_ < cnt && cf[clickCursor_] <= f) {
@@ -170,6 +183,14 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
       const long long k = f - bOrigin;
       if (k >= 0 && k < nBand) s += bPtr[k] * (bandG_ / 32768.f);
       if (k >= 0 && k < nGuide) s += gPtr[k] * (guideG_ / 32768.f);
+    }
+    if (tonePos_ < toneTotal_) {
+      const float t = (float)tonePos_ / (float)toneSr;
+      const float dur = (float)toneTotal_ / (float)toneSr;
+      const float env = std::min(1.f, t / 0.015f) * std::min(1.f, (dur - t) / 0.08f) * std::exp(-t / std::max(0.4f, dur));
+      tonePhase_ += 2.0 * M_PI * toneFreq_ / toneSr;
+      s += toneGain_ * env * (float)(0.65 * std::sin(tonePhase_) + 0.25 * std::sin(2.0 * tonePhase_) + 0.10 * std::sin(3.0 * tonePhase_));
+      ++tonePos_;
     }
     o[i] = std::max(-1.f, std::min(1.f, s));
   }
@@ -244,6 +265,7 @@ double AudioEngine::songTime() {
 void AudioEngine::analysisLoop() {
   std::vector<float> buf(1024);
   std::vector<Judgement> js(64);
+  std::vector<VocalFrame> vfs(32);
   auto lastTs = std::chrono::steady_clock::now() - std::chrono::seconds(1);
   while (running_.load()) {
     const int req = requestedMode_.load(std::memory_order_acquire);
@@ -287,6 +309,11 @@ void AudioEngine::analysisLoop() {
       t0 -= userOffsetSec_.load();
       const int k = play_->process(buf.data(), (int)n, t0, js.data(), (int)js.size());
       if (k > 0) judgements_.push(js.data(), (size_t)k);
+    } else if (mode == Mode::Vocal) {
+      if (!vocal_) continue;
+      t0 -= userOffsetSec_.load();
+      const int k = vocal_->process(buf.data(), (int)n, t0, vfs.data(), (int)vfs.size());
+      if (k > 0) vocalFrames_.push(vfs.data(), (size_t)k);
     }
   }
   activeMode_.store(requestedMode_.load());
@@ -410,6 +437,32 @@ bool AudioEngine::startPlay(const double* clickT, const bool* accent, int n, dou
   scheduleClicks(clickT, accent, n, start, gain);
   backingPlaying_.store(true, std::memory_order_release);
   return setModeSync(Mode::Play);
+}
+
+bool AudioEngine::startVocal(const double* clickT, const bool* accent, int n, double leadInSec, float gain,
+                             double muteBackingBeforeSec, bool withBacking) {
+  if (!running_.load() || !vocal_) return false;
+  setModeSync(Mode::Idle);
+  vocal_->reset();
+  vocalFrames_.clear();
+  const int sr = sampleRate();
+  const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
+  songStartFrame_.store(start);
+  backingStartFrame_.store(start + (long long)std::llround(muteBackingBeforeSec * sr));
+  if (n > 0) scheduleClicks(clickT, accent, n, start, gain);
+  else activeBank_.store(-1, std::memory_order_release);
+  backingPlaying_.store(withBacking, std::memory_order_release);
+  return setModeSync(Mode::Vocal);
+}
+
+int AudioEngine::pollVocal(VocalFrame* out, int max) { return (int)vocalFrames_.pop(out, (size_t)max); }
+
+void AudioEngine::playTone(float freqHz, float durSec, float gain) {
+  if (freqHz < 40.f || freqHz > 2500.f || durSec <= 0.f) return;
+  toneReqFreq_.store(freqHz, std::memory_order_relaxed);
+  toneReqDur_.store(std::min(durSec, 4.0f), std::memory_order_relaxed);
+  toneReqGain_.store(std::clamp(gain, 0.f, 0.8f), std::memory_order_relaxed);
+  toneSeq_.fetch_add(1, std::memory_order_release);
 }
 
 int AudioEngine::poll(Judgement* out, int max) { return (int)judgements_.pop(out, (size_t)max); }

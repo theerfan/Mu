@@ -12,6 +12,7 @@
 #include "mu/practice.h"
 #include "mu/spsc.h"
 #include "mu/synth.h"
+#include "mu/vocal.h"
 
 static std::atomic<long> gAllocs{0};
 void* operator new(size_t n) { gAllocs.fetch_add(1, std::memory_order_relaxed); if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
@@ -241,8 +242,46 @@ static void testStretch() {
   CHECK(std::abs((long)up.size() - 48000) <= 2 && std::fabs(tunerHz(up, 48000, 4800, 43200) - 220.f) < 1.5f, "resample 44.1k -> 48k: %zu samples, pitch kept", up.size());
 }
 
+static void testVocalTracker() {
+  const int sr = 48000;
+  mu::VocalTracker vt(sr);
+  // Synthesize a vocal-like signal: 0.2s silence, 0.5s G2 (98 Hz, bass voice), 0.5s A4 (440 Hz with vibrato)
+  std::vector<float> x((size_t)(1.4 * sr), 0.f);
+  double ph = 0.0;
+  for (size_t i = (size_t)(0.2 * sr); i < (size_t)(0.7 * sr); ++i) {
+    ph += 2.0 * M_PI * 98.0 / sr;
+    x[i] = 0.35f * (float)(std::sin(ph) + 0.4 * std::sin(2 * ph) + 0.2 * std::sin(3 * ph));
+  }
+  ph = 0.0;
+  for (size_t i = (size_t)(0.75 * sr); i < (size_t)(1.25 * sr); ++i) {
+    double t = (double)i / sr;
+    double f = 440.0 * std::pow(2.0, (0.25 * std::sin(2.0 * M_PI * 5.5 * t)) / 12.0);  // +-25c vibrato
+    ph += 2.0 * M_PI * f / sr;
+    x[i] = 0.35f * (float)(std::sin(ph) + 0.35 * std::sin(2 * ph));
+  }
+  noise(x, -55);
+
+  const int block = 480;
+  mu::VocalFrame buf[16];
+  int g2Hits = 0, a4Hits = 0, silentVoiced = 0;
+  long allocs = 0;
+  for (size_t i = 0; i + block <= x.size(); i += block) {
+    long a0 = gAllocs.load();
+    int k = vt.process(&x[i], block, (double)i / sr, buf, 16);
+    allocs += gAllocs.load() - a0;
+    for (int j = 0; j < k; ++j) {
+      if (buf[j].songTime < 0.14f && buf[j].voiced) ++silentVoiced;
+      if (buf[j].songTime > 0.30f && buf[j].songTime < 0.62f && buf[j].voiced && std::fabs(buf[j].midi - 43.f) < 0.2f) ++g2Hits;
+      if (buf[j].songTime > 0.85f && buf[j].songTime < 1.18f && buf[j].voiced && std::fabs(buf[j].midi - 69.f) < 0.4f) ++a4Hits;
+    }
+  }
+  CHECK(allocs == 0, "VocalTracker::process made %ld allocations", allocs);
+  CHECK(silentVoiced == 0 && g2Hits >= 12 && a4Hits >= 12,
+        "VocalTracker: silence=%d, G2(98Hz) frames=%d, A4(vibrato) frames=%d", silentVoiced, g2Hits, a4Hits);
+}
+
 int main() {
-  testSpsc(); testCalib(); testTuner(); testSynth(); testStretch(); testWaitDetector(); testPlay(48000); testPlay(44100);
+  testSpsc(); testCalib(); testTuner(); testSynth(); testStretch(); testWaitDetector(); testPlay(48000); testPlay(44100); testVocalTracker();
   std::printf("== %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

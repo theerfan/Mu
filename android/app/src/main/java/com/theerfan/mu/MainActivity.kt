@@ -37,14 +37,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.theerfan.mu.ui.CalibrationScreen
 import com.theerfan.mu.ui.HomeScreen
+import com.theerfan.mu.ui.Instrument
 import com.theerfan.mu.ui.MuTheme
+import com.theerfan.mu.ui.PitchMirrorScreen
 import com.theerfan.mu.ui.PlayScreen
+import com.theerfan.mu.ui.SingScreen
 import com.theerfan.mu.ui.TunerScreen
+import com.theerfan.mu.ui.VocalRangeScreen
 
 class MainActivity : ComponentActivity() {
     private lateinit var repo: SongRepository
     /** Bumped when the song list changes (e.g. a shared file was imported). */
     private val libraryVersion = mutableIntStateOf(0)
+    private val selectedInstrument = mutableStateOf(Instrument.GUITAR)
 
     private val micGranted = mutableStateOf(false)
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -75,19 +80,41 @@ class MainActivity : ComponentActivity() {
                 ) {
                     composable("home") {
                         HomeScreen(
-                            repo = repo, version = libraryVersion.intValue,
+                            repo = repo,
+                            version = libraryVersion.intValue,
+                            instrument = selectedInstrument.value,
+                            onInstrument = { selectedInstrument.value = it },
                             onChanged = { libraryVersion.intValue++ },
                             onPlay = { id -> nav.navigate("play/" + Uri.encode(id)) },
-                            onTuner = { nav.navigate("tuner") }, onCalibrate = { nav.navigate("calibrate") },
+                            onTuner = { nav.navigate("tuner") },
+                            onCalibrate = { nav.navigate("calibrate") },
                             onSearch = { nav.navigate("search") },
+                            onSing = { id -> nav.navigate("sing/" + Uri.encode(id)) },
+                            onVocalRange = { nav.navigate("vocal-range") },
+                            onPitchMirror = { nav.navigate("pitch-mirror") },
+                            onSearchVocal = { nav.navigate("search-vocal") },
                         )
                     }
                     composable("search") {
                         SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
                             onOpen = { id -> nav.navigate("play/" + Uri.encode(id)) { popUpTo("home") } })
                     }
+                    composable("search-vocal") {
+                        SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
+                            onOpen = { id -> nav.navigate("sing/" + Uri.encode("vocal:$id")) { popUpTo("home") } },
+                            vocalMode = true)
+                    }
                     composable("tuner") { TunerScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
                     composable("calibrate") { CalibrationScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                    composable("vocal-range") { VocalRangeScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                    composable("pitch-mirror") { PitchMirrorScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                    composable("sing/{id}") { entry ->
+                        val id = Uri.decode(entry.arguments?.getString("id") ?: "")
+                        SingScreen(
+                            repo = repo, exerciseId = id, hasMic = micGranted.value, requestMic = ::requestMic,
+                            onBack = { nav.popBackStack() }, onRangeFinder = { nav.navigate("vocal-range") },
+                        )
+                    }
                     composable("play/{id}") { entry ->
                         val id = Uri.decode(entry.arguments?.getString("id") ?: "")
                         PlayScreen(repo = repo, songId = id, hasMic = micGranted.value, requestMic = ::requestMic,

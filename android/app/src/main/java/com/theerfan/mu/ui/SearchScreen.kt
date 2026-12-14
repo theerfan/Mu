@@ -69,17 +69,23 @@ import kotlinx.coroutines.withContext
 private enum class Source(val label: String, val color: Color) { SONGSTERR("Songsterr", MuColors.orange), CLASSTAB("Classtab", MuColors.cyan) }
 
 /**
- * Online search across Songsterr (band songs, several parts per song) and Classtab (classical guitar). Picking a
+ * Online search across Songsterr (guitar or vocal tracks) and Classtab (classical guitar). Picking a
  * result downloads it, converts it on the phone, saves it with the other songs and opens it.
  */
 @Composable
-fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> Unit, onChanged: () -> Unit) {
+fun SearchScreen(
+    repo: SongRepository,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onChanged: () -> Unit,
+    vocalMode: Boolean = false,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
-    var sources by remember { mutableStateOf(setOf(Source.SONGSTERR, Source.CLASSTAB)) }
+    var sources by remember { mutableStateOf(if (vocalMode) setOf(Source.SONGSTERR) else setOf(Source.SONGSTERR, Source.CLASSTAB)) }
     var results by remember { mutableStateOf<List<OnlineSong>?>(null) }
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -96,8 +102,8 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
         searchJob = scope.launch {
             val (found, errs) = withContext(Dispatchers.IO) {
                 coroutineScope {
-                    val ss = async { if (Source.SONGSTERR in sources) runCatching { SongsterrApi.search(q) } else Result.success(emptyList()) }
-                    val ct = async { if (Source.CLASSTAB in sources) runCatching { ClasstabApi.search(context, q) } else Result.success(emptyList()) }
+                    val ss = async { if (Source.SONGSTERR in sources) runCatching { SongsterrApi.search(q, vocalOnly = vocalMode) } else Result.success(emptyList()) }
+                    val ct = async { if (!vocalMode && Source.CLASSTAB in sources) runCatching { ClasstabApi.search(context, q) } else Result.success(emptyList()) }
                     val a = ss.await(); val b = ct.await()
                     (a.getOrDefault(emptyList()) + b.getOrDefault(emptyList())) to listOfNotNull(
                         a.exceptionOrNull()?.let { "Songsterr: ${friendly(it)}" }, b.exceptionOrNull()?.let { "Classtab: ${friendly(it)}" })
@@ -117,11 +123,11 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
     }
 
     MuScreen {
-        MuTopBar("Find songs", onBack)
+        MuTopBar(if (vocalMode) "Find vocal songs" else "Find songs", onBack)
         Column(Modifier.padding(horizontal = 20.dp)) {
             TextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
-                placeholder = { Text("Song, artist or composer", color = MuColors.textMuted) },
+                placeholder = { Text(if (vocalMode) "Song or singer" else "Song, artist or composer", color = MuColors.textMuted) },
                 leadingIcon = { IconButton(onClick = { search() }) { Icon(Icons.Filled.Search, "Search", tint = MuColors.textDim) } },
                 trailingIcon = if (query.isNotEmpty()) { { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear", tint = MuColors.textMuted) } } } else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { search() }),
@@ -134,7 +140,8 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (s in Source.entries) {
+                val availableSources = if (vocalMode) listOf(Source.SONGSTERR) else Source.entries
+                for (s in availableSources) {
                     val on = s in sources
                     Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) s.color.copy(alpha = 0.16f) else Color(0x10FFFFFF))
                         .border(1.dp, if (on) s.color.copy(alpha = 0.6f) else MuColors.stroke, RoundedCornerShape(50))
@@ -166,16 +173,16 @@ fun SearchScreen(repo: SongRepository, onBack: () -> Unit, onOpen: (String) -> U
     }
 
     pickTrack?.let { s ->
-        val guitars = s.tracks.filter { it.isGuitar }.sortedByDescending { it.views }
+        val choices = (if (vocalMode) s.tracks.filter { it.isVocal } else s.tracks.filter { it.isGuitar }).sortedByDescending { it.views }
         AlertDialog(
             onDismissRequest = { pickTrack = null }, containerColor = MuColors.surfaceHi, shape = RoundedCornerShape(28.dp),
-            title = { Text("Which part do you play?", fontWeight = FontWeight.ExtraBold) },
+            title = { Text(if (vocalMode) "Which vocal part?" else "Which part do you play?", fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("The other instruments become your backing band.", color = MuColors.textDim, fontSize = 13.sp)
-                    for ((i, t) in guitars.withIndex()) Row(
+                    for ((i, t) in choices.withIndex()) Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x14FFFFFF))
-                            .clickable { pickTrack = null; download("${s.title} · ${t.role}") { SongsterrApi.download(s, t.index) } }.padding(12.dp),
+                            .clickable { pickTrack = null; download("${s.title} · ${t.role}") { SongsterrApi.download(s, t.index, vocalTrack = vocalMode) } }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {

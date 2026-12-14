@@ -84,12 +84,13 @@ object SongsterrApi {
 
     private const val CDN = "https://dqsljvtekg760.cloudfront.net"
 
-    fun search(query: String): List<OnlineSong.Songsterr> {
+    fun search(query: String, vocalOnly: Boolean = false): List<OnlineSong.Songsterr> {
         val body = Http.text("https://www.songsterr.com/api/songs?pattern=${URLEncoder.encode(query, "UTF-8")}&size=30")
         return json.parseToJsonElement(body).jsonArray.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val tracks = tracksOf(o)
-            if (tracks.none { it.isGuitar }) null
+            val ok = if (vocalOnly) tracks.any { it.isVocal } else tracks.any { it.isGuitar }
+            if (!ok) null
             else OnlineSong.Songsterr(o.int("songId") ?: return@mapNotNull null, o.str("title") ?: "?", o.str("artist") ?: "", tracks)
         }
     }
@@ -101,26 +102,29 @@ object SongsterrApi {
             to.bool("isVocalTrack") || to.str("hash")?.startsWith("vocals") == true)
     }
 
-    /** Downloads the chosen track as the playable part; bass, drums, vocal melody and other guitars become the band. */
-    fun download(song: OnlineSong.Songsterr, trackIndex: Int): Song {
+    /** Downloads the chosen track as the playable part; other instruments become the backing band. */
+    fun download(song: OnlineSong.Songsterr, trackIndex: Int, vocalTrack: Boolean = false): Song {
         val meta = json.parseToJsonElement(Http.text("https://www.songsterr.com/api/meta/${song.songId}")).jsonObject
         val rev = meta.int("revisionId") ?: throw IOException("No revision for this song")
         val image = meta.str("image") ?: throw IOException("No track data for this song")
         val tracks = tracksOf(meta)
         fun fetch(i: Int) = json.parseToJsonElement(Http.text("$CDN/${song.songId}/$rev/$image/$i.json")).jsonObject
         val main = fetch(trackIndex)
-        // backing: the drum kit and bass Songsterr marks as the main ones, the vocal melody and two other guitars
         fun main(key: String, ok: (Track) -> Boolean) = meta.int(key)?.let { i -> tracks.firstOrNull { it.index == i && ok(it) } }
             ?: tracks.filter(ok).sortedWith(compareByDescending<Track> { "drum" in it.name.lowercase() || "bass" in it.name.lowercase() }.thenByDescending { it.views }).firstOrNull()
         val picks = buildList {
             main("popularTrackDrum") { it.isDrums }?.let { add(it) }
             main("popularTrackBass") { it.isBass }?.let { add(it) }
-            tracks.filter { it.isVocal }.maxByOrNull { it.views }?.let { add(it) }
+            if (!vocalTrack) tracks.filter { it.isVocal && it.index != trackIndex }.maxByOrNull { it.views }?.let { add(it) }
             addAll(tracks.filter { it.isGuitar && it.index != trackIndex }.sortedByDescending { it.views }.take(2))
         }
         val others = picks.mapNotNull { t -> runCatching { t to fetch(t.index) }.getOrNull() }
         val chosen = tracks.firstOrNull { it.index == trackIndex }
-        return SongsterrConverter.convert(main, others, title = song.title, artist = song.artist, trackName = chosen?.role ?: "Guitar")
+        return SongsterrConverter.convert(
+            main, others, title = song.title, artist = song.artist,
+            trackName = chosen?.role ?: if (vocalTrack) "Vocals" else "Guitar",
+            source = if (vocalTrack) "songsterr-vocal" else "songsterr",
+        )
     }
 }
 
@@ -206,7 +210,7 @@ object SongsterrConverter {
         return Parsed(notes.sortedBy { it.q }, tempo, sigs.ifEmpty { listOf(TimeSig(0, 4, 4)) }, sections, endQ)
     }
 
-    fun convert(main: JsonObject, others: List<Pair<SongsterrApi.Track, JsonObject>>, title: String, artist: String, trackName: String): Song {
+    fun convert(main: JsonObject, others: List<Pair<SongsterrApi.Track, JsonObject>>, title: String, artist: String, trackName: String, source: String = "songsterr"): Song {
         val p = parse(main, drums = false)
         if (p.notes.isEmpty()) throw SongFormatException("This track has no notes")
         val tuningHighToLow = main.arr("tuning")?.mapNotNull { it.jsonPrimitive.intOrNull }?.takeIf { it.isNotEmpty() } ?: listOf(64, 59, 55, 50, 45, 40)
@@ -249,7 +253,7 @@ object SongsterrConverter {
         }
         val sections = p.sections.mapIndexed { i, (name, q) -> Section(name, sec(q), p.sections.getOrNull(i + 1)?.second?.let(::sec) ?: end) }
         return Song(
-            title = title, artist = artist, source = "songsterr", track = trackName, duration = end, tuning = tuningHighToLow.reversed(), capo = capo,
+            title = title, artist = artist, source = source, track = trackName, duration = end, tuning = tuningHighToLow.reversed(), capo = capo,
             tempoMap = p.tempo, timeSig = p.sigs, sections = sections, events = events, backing = if (parts.isEmpty()) null else BackingInfo(parts = parts),
         )
     }

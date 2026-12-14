@@ -129,6 +129,40 @@ FN(jboolean, startPlay)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray 
   return eng().startPlay(t.data(), ab.get(), n, leadIn, gain, muteBackingBeforeSec);
 }
 
+FN(jboolean, startVocal)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray accents, jdouble leadIn, jfloat gain,
+                         jdouble muteBackingBeforeSec, jboolean withBacking) {
+  std::lock_guard<std::mutex> l(gMutex);
+  const jsize n = std::min(env->GetArrayLength(times), env->GetArrayLength(accents));
+  std::vector<double> t(n); std::vector<jboolean> a(n); std::unique_ptr<bool[]> ab(new bool[n > 0 ? n : 1]);
+  if (n > 0) {
+    env->GetDoubleArrayRegion(times, 0, n, t.data());
+    env->GetBooleanArrayRegion(accents, 0, n, a.data());
+    for (jsize i = 0; i < n; ++i) ab[i] = a[i];
+  }
+  return eng().startVocal(t.data(), ab.get(), n, leadIn, gain, muteBackingBeforeSec, withBacking);
+}
+
+FN(jint, pollVocal)(JNIEnv* env, jobject, jfloatArray out) {
+  constexpr int kVocalFloats = 6;
+  const int max = env->GetArrayLength(out) / kVocalFloats;
+  if (max <= 0) return 0;
+  mu::VocalFrame vf[64];
+  const int n = eng().pollVocal(vf, std::min(max, 64));
+  if (n <= 0) return 0;
+  std::vector<float> f((size_t)n * kVocalFloats);
+  for (int i = 0; i < n; ++i) {
+    float* p = &f[(size_t)i * kVocalFloats];
+    p[0] = vf[i].songTime; p[1] = vf[i].freqHz; p[2] = vf[i].midi;
+    p[3] = vf[i].confidence; p[4] = vf[i].rmsDb; p[5] = vf[i].voiced ? 1.f : 0.f;
+  }
+  env->SetFloatArrayRegion(out, 0, (jsize)f.size(), f.data());
+  return n;
+}
+
+FN(void, playTone)(JNIEnv*, jobject, jfloat freqHz, jfloat durSec, jfloat gain) {
+  eng().playTone(freqHz, durSec, gain);
+}
+
 FN(jint, poll)(JNIEnv* env, jobject, jfloatArray out) {
   const int max = env->GetArrayLength(out) / kJudgementFloats;
   if (max <= 0) return 0;

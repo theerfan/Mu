@@ -64,6 +64,10 @@ import com.theerfan.mu.audio.AudioRoute
 import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.play.ProgressStore
+import com.theerfan.mu.sing.VocalCurriculum
+import com.theerfan.mu.sing.VocalExercise
+import com.theerfan.mu.sing.VocalPrefs
+import com.theerfan.mu.sing.VocalRange
 import com.theerfan.mu.song.Arrangements
 import com.theerfan.mu.song.SongEntry
 import com.theerfan.mu.song.SongRepository
@@ -71,13 +75,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalTime
 
+enum class Instrument(val label: String) { GUITAR("Guitar"), SINGING("Singing"), PIANO("Piano") }
+
 /** Colour for a 1–10 difficulty level: green, yellow, orange, red. */
 fun levelColor(level: Int) = when { level <= 3 -> MuColors.primary; level <= 6 -> MuColors.star; level <= 8 -> MuColors.orange; else -> MuColors.wrong }
 
 fun durationText(sec: Double) = "%d:%02d".format(sec.toInt() / 60, sec.toInt() % 60)
 
 @Composable
-fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay: (String) -> Unit, onTuner: () -> Unit, onCalibrate: () -> Unit, onSearch: () -> Unit) {
+fun HomeScreen(
+    repo: SongRepository,
+    version: Int,
+    instrument: Instrument,
+    onInstrument: (Instrument) -> Unit,
+    onChanged: () -> Unit,
+    onPlay: (String) -> Unit,
+    onTuner: () -> Unit,
+    onCalibrate: () -> Unit,
+    onSearch: () -> Unit,
+    onSing: (String) -> Unit,
+    onVocalRange: () -> Unit,
+    onPitchMirror: () -> Unit,
+    onSearchVocal: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -86,22 +106,28 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
-    var songs by remember { mutableStateOf<List<SongEntry>>(emptyList()) }
+    var allSongs by remember { mutableStateOf<List<SongEntry>>(emptyList()) }
     var levels by remember { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
     LaunchedEffect(version) {
         val (loaded, lvls) = withContext(Dispatchers.Default) {
             val list = repo.list()
-            val map = list.associate { e -> e.id to Arrangements.versions(e.song).map { it.profile.level } }
+            val map = list.filter { it.song.source != "songsterr-vocal" }
+                .associate { e -> e.id to Arrangements.versions(e.song).map { it.profile.level } }
             list to map
         }
-        songs = loaded
+        allSongs = loaded
         levels = lvls
     }
+    val guitarSongs = remember(allSongs) { allSongs.filter { it.song.source != "songsterr-vocal" } }
+    val vocalSongs = remember(allSongs) { allSongs.filter { it.song.source == "songsterr-vocal" } }
     val progress = remember { ProgressStore(context) }
     val calibration = remember { CalibrationStore(context) }
     val backingPrefs = remember { BackingPrefs(context) }
+    val vocalPrefs = remember { VocalPrefs(context) }
     val route = remember(resumeTick) { AudioRoute.current(context) }
     val calibrated = remember(resumeTick, route) { calibration.tap(route) != null || calibration.loopback(route) != null }
+    val vocalRange = remember(resumeTick) { vocalPrefs.range() }
+    val vocalRangeSet = remember(resumeTick) { vocalPrefs.rangeCalibrated }
     val streakDays = remember(resumeTick, version) { progress.streakDays() }
     val totalStars = remember(resumeTick, version) { progress.totalStars() }
     val lastId = remember(resumeTick, version) { progress.lastSongId }
@@ -113,32 +139,69 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
             .onFailure { Toast.makeText(context, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
     }
     val importSong = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")) }
-    val featured = songs.firstOrNull { it.id == lastId } ?: songs.firstOrNull()
+    val featured = guitarSongs.firstOrNull { it.id == lastId } ?: guitarSongs.firstOrNull()
 
     MuScreen {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Header(streakDays, totalStars, onHelp = { help = true }) }
-            item {
-                val hour = remember(resumeTick) { LocalTime.now().hour }
-                Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-                    Text(when (hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" },
-                        color = MuColors.textDim, style = MaterialTheme.typography.titleMedium)
-                    Text("Ready to play?", style = MaterialTheme.typography.headlineLarge, color = MuColors.text)
+            item { InstrumentTabs(instrument, onInstrument) }
+            when (instrument) {
+                Instrument.GUITAR -> {
+                    item {
+                        val hour = remember(resumeTick) { LocalTime.now().hour }
+                        Column(Modifier.padding(top = 4.dp, bottom = 4.dp)) {
+                            Text(when (hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" },
+                                color = MuColors.textDim, style = MaterialTheme.typography.titleMedium)
+                            Text("Ready to play?", style = MaterialTheme.typography.headlineLarge, color = MuColors.text)
+                        }
+                    }
+                    item { SearchEntry(onSearch) }
+                    featured?.let { f -> item { FeaturedCard(f, progress.bestAny(f.id), resume = f.id == lastId, onPlay = { onPlay(f.id) }) } }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ToolTile("Tuner", "Get in tune", MuColors.cyan to MuColors.accentLip, Modifier.weight(1f), onTuner) { GaugeGlyph(Modifier.size(30.dp), Color.White) }
+                            ToolTile("Calibrate", if (calibrated) "${route.label} ✓" else "Not set up yet", MuColors.star to MuColors.orange,
+                                Modifier.weight(1f), onCalibrate, alert = !calibrated) { WaveGlyph(Modifier.size(30.dp), Color.White) }
+                        }
+                    }
+                    item { SectionHeader("Your songs", Modifier.padding(top = 14.dp), trailing = "${guitarSongs.size}") }
+                    items(guitarSongs, key = { it.id }) { e -> SongRow(e, progress.bestAny(e.id), levels[e.id].orEmpty(), onClick = { onPlay(e.id) }, onDelete = { toDelete = e }) }
+                    item { ImportTile(importSong) }
+                }
+                Instrument.SINGING -> {
+                    item {
+                        Column(Modifier.padding(top = 4.dp, bottom = 4.dp)) {
+                            Text("Vocal coach", color = MuColors.pink, style = MaterialTheme.typography.titleMedium)
+                            Text("Train your voice", style = MaterialTheme.typography.headlineLarge, color = MuColors.text)
+                        }
+                    }
+                    item { VocalRangeHeroCard(vocalRange, vocalRangeSet, onRangeFinder = onVocalRange) }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ToolTile("Pitch Mirror", "Live vocal graph", MuColors.pink to Color(0xFF8A1C4E), Modifier.weight(1f), onPitchMirror) {
+                                MicGlyph(Modifier.size(28.dp), Color.White)
+                            }
+                            ToolTile("Vocal Songs", "Search Songsterr", MuColors.cyan to MuColors.accentLip, Modifier.weight(1f), onSearchVocal) {
+                                Icon(Icons.Filled.Search, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    }
+                    item { SectionHeader("Lessons & warmups", Modifier.padding(top = 10.dp), trailing = "${VocalCurriculum.all.size}") }
+                    items(VocalCurriculum.all, key = { it.id }) { ex ->
+                        VocalLessonRow(ex, progress.best(ex.id), onClick = { onSing(ex.id) })
+                    }
+                    if (vocalSongs.isNotEmpty()) {
+                        item { SectionHeader("Your vocal songs", Modifier.padding(top = 10.dp), trailing = "${vocalSongs.size}") }
+                        items(vocalSongs, key = { it.id }) { e ->
+                            VocalImportedSongRow(e, progress.best("vocal:${e.id}"), onClick = { onSing("vocal:${e.id}") }, onDelete = { toDelete = e })
+                        }
+                    }
+                }
+                Instrument.PIANO -> {
+                    item { PianoStubCard() }
                 }
             }
-            item { SearchEntry(onSearch) }
-            featured?.let { f -> item { FeaturedCard(f, progress.bestAny(f.id), resume = f.id == lastId, onPlay = { onPlay(f.id) }) } }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ToolTile("Tuner", "Get in tune", MuColors.cyan to MuColors.accentLip, Modifier.weight(1f), onTuner) { GaugeGlyph(Modifier.size(30.dp), Color.White) }
-                    ToolTile("Calibrate", if (calibrated) "${route.label} ✓" else "Not set up yet", MuColors.star to MuColors.orange,
-                        Modifier.weight(1f), onCalibrate, alert = !calibrated) { WaveGlyph(Modifier.size(30.dp), Color.White) }
-                }
-            }
-            item { SectionHeader("Your songs", Modifier.padding(top = 14.dp), trailing = "${songs.size}") }
-            items(songs, key = { it.id }) { e -> SongRow(e, progress.bestAny(e.id), levels[e.id].orEmpty(), onClick = { onPlay(e.id) }, onDelete = { toDelete = e }) }
-            item { ImportTile(importSong) }
         }
     }
 
@@ -147,6 +210,7 @@ fun HomeScreen(repo: SongRepository, version: Int, onChanged: () -> Unit, onPlay
             onConfirm = {
                 repo.delete(e.id)
                 progress.deleteSong(e.id)
+                progress.deleteSong("vocal:${e.id}")
                 backingPrefs.deleteSong(e.id)
                 toDelete = null
                 onChanged()
@@ -299,6 +363,126 @@ private fun ImportTile(onClick: () -> Unit) {
             Column {
                 Text("Import a song", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
                 Text("Song JSON from the Guitar Pro / MusicXML importer", color = MuColors.textMuted, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+/** 3-tab top switcher: Guitar, Singing, Piano (stub). */
+@Composable
+private fun InstrumentTabs(selected: Instrument, onSelect: (Instrument) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MuColors.surface)
+            .border(1.dp, MuColors.stroke, RoundedCornerShape(18.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (inst in Instrument.entries) {
+            val sel = inst == selected
+            val activeCol = when (inst) {
+                Instrument.GUITAR -> MuColors.primary
+                Instrument.SINGING -> MuColors.pink
+                Instrument.PIANO -> MuColors.accent
+            }
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                    .background(if (sel) activeCol.copy(alpha = 0.22f) else Color.Transparent)
+                    .border(if (sel) 1.dp else 0.dp, if (sel) activeCol.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(14.dp))
+                    .clickable { onSelect(inst) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        inst.label,
+                        color = if (sel) activeCol else MuColors.textDim,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 14.sp,
+                    )
+                    if (inst == Instrument.PIANO) {
+                        Text("SOON", color = MuColors.textMuted, fontWeight = FontWeight.Black, fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VocalRangeHeroCard(range: VocalRange, calibrated: Boolean, onRangeFinder: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF281826), Color(0xFF3E1838), Color(0xFF7D245A))))
+            .clickable(onClick = onRangeFinder)
+            .padding(20.dp),
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pill(if (calibrated) "YOUR VOCAL RANGE" else "STEP 1 · SET RANGE", Color.White, Color(0x33FFFFFF))
+                Spacer(Modifier.weight(1f))
+                Text(if (calibrated) "Edit →" else "Measure →", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("${range.voiceTypeLabel} · ${range.label}", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
+            Text(
+                if (calibrated) "Every lesson & warmup auto-transposes into your comfortable voice."
+                else "Tap to sing your lowest & highest note so lessons fit your voice effortlessly.",
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VocalLessonRow(ex: VocalExercise, best: ProgressStore.Best?, onClick: () -> Unit) {
+    MuCard(Modifier.fillMaxWidth(), onClick = onClick, padding = 14.dp, shape = RoundedCornerShape(22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SongCover(ex.title, size = 58.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(ex.title, style = MaterialTheme.typography.titleMedium, color = MuColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ex.subtitle, color = MuColors.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Pill(ex.category.label, MuColors.pink, MuColors.pink.copy(alpha = 0.14f))
+                    Pill("Lv ${ex.level}", levelColor(ex.level), levelColor(ex.level).copy(alpha = 0.14f))
+                    Pill(durationText(ex.endTime))
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Stars(best?.stars ?: 0, size = 16.dp)
+                Spacer(Modifier.height(4.dp))
+                Text(best?.let { "${it.pct}%" } ?: "Start", color = if (best != null) MuColors.text else MuColors.pink, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MuColors.textMuted)
+        }
+    }
+}
+
+@Composable
+private fun VocalImportedSongRow(e: SongEntry, best: ProgressStore.Best?, onClick: () -> Unit, onDelete: () -> Unit) {
+    val song = e.song
+    MuCard(Modifier.fillMaxWidth(), onClick = onClick, padding = 12.dp, shape = RoundedCornerShape(22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SongCover(song.title, size = 56.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(song.title, style = MaterialTheme.typography.titleMedium, color = MuColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.artist.ifEmpty { "Vocal track" }, color = MuColors.textMuted, fontSize = 13.sp, maxLines = 1)
+                Spacer(Modifier.height(5.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("Vocals", MuColors.pink, MuColors.pink.copy(alpha = 0.14f))
+                    Pill(durationText(song.endTime))
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Stars(best?.stars ?: 0, size = 16.dp)
+                Spacer(Modifier.height(4.dp))
+                Text(best?.let { "${it.pct}%" } ?: "Sing", color = if (best != null) MuColors.text else MuColors.pink, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onDelete), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Delete, "Delete", tint = MuColors.textMuted, modifier = Modifier.size(20.dp))
             }
         }
     }

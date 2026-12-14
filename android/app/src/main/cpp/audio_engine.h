@@ -10,10 +10,11 @@
 #include "mu/practice.h"
 #include "mu/spsc.h"
 #include "mu/synth.h"
+#include "mu/vocal.h"
 
 namespace mu {
 
-enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3, Wait = 4 };
+enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3, Wait = 4, Vocal = 5 };
 
 struct EngineStatus {
   int sampleRate = 0, outBufferFrames = 0, outBurst = 0, inputPreset = 0, sessionId = 0;
@@ -46,6 +47,12 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   void loadSong(const ExpectedEvent* ev, int n);
   bool startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain,
                  double muteBackingBeforeSec = -100.0);
+  // Vocal mode: streams ~60 Hz VocalFrames while playing optional clicks & prerendered piano/band backing.
+  bool startVocal(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain,
+                  double muteBackingBeforeSec = -100.0, bool withBacking = true);
+  int pollVocal(VocalFrame* out, int max);
+  // Instant warm reference tone (3-harmonic piano-like sine with smooth envelope) for singing/range/wait mode.
+  void playTone(float freqHz, float durSec, float gain);
   // Backing: two prerendered mono tracks (band, guide) whose sample 0 is song time -prerollSec, mixed under the
   // clicks while a song plays. Double-buffered so it never races with the audio callback.
   void setBacking(std::vector<int16_t>&& band, std::vector<int16_t>&& guide, double prerollSec);
@@ -77,6 +84,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   // shared
   SpscQueue<float> ring_{1 << 17};
   SpscQueue<Judgement> judgements_{1024};
+  SpscQueue<VocalFrame> vocalFrames_{512};
   std::atomic<long long> framesWrittenA_{0}, inOffset_{0}, xruns_{0};
   std::atomic<long long> songStartFrame_{0}, backingStartFrame_{0};
   std::atomic<double> userOffsetSec_{0};
@@ -94,6 +102,13 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::atomic<bool> backingPlaying_{false};
   std::atomic<float> bandGain_{0.f}, guideGain_{0.f};
   float bandG_ = 0.f, guideG_ = 0.f;  // callback-owned smoothed gains
+  // instant reference tone (callback-owned phase/envelope, triggered by atomic seq)
+  std::atomic<unsigned> toneSeq_{0};
+  std::atomic<float> toneReqFreq_{440.f}, toneReqDur_{0.8f}, toneReqGain_{0.35f};
+  unsigned toneSeenSeq_ = 0;
+  double tonePhase_ = 0.0;
+  int tonePos_ = 0, toneTotal_ = 0;
+  float toneFreq_ = 440.f, toneGain_ = 0.f;
   // seqlock'd mapping data written by the analysis thread / callback
   std::atomic<unsigned> tsSeq_{0};
   std::atomic<long long> inTsPos_{0}, outTsPos_{0}, inTsNs_{0}, outTsNs_{0};
@@ -107,6 +122,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::unique_ptr<Tuner> tuner_;
   std::unique_ptr<OnsetCollector> collector_;
   std::unique_ptr<WaitDetector> waiter_;
+  std::unique_ptr<VocalTracker> vocal_;
   std::atomic<float> tFreq_{0}, tConf_{0}, tDb_{-100}; std::atomic<bool> tVoiced_{false};
   // Wait mode status (seqlock-like seq counter)
   std::atomic<unsigned> waitSeq_{0};
