@@ -65,6 +65,25 @@ FN(void, status)(JNIEnv* env, jobject, jdoubleArray out) {
 }
 
 FN(void, setUserOffsetMs)(JNIEnv*, jobject, jfloat ms) { eng().setUserOffsetMs(ms); }
+FN(jboolean, beginCheck)(JNIEnv*, jobject, jdouble pluckAt, jdouble duration) {
+  std::lock_guard<std::mutex> l(gMutex);
+  return eng().beginCheck(pluckAt, duration);
+}
+FN(jfloatArray, finishCheck)(JNIEnv* env, jobject) {
+  std::lock_guard<std::mutex> l(gMutex);
+  const auto data = eng().finishCheck();
+  auto out = env->NewFloatArray((jsize)data.size());
+  if (out && !data.empty()) env->SetFloatArrayRegion(out, 0, (jsize)data.size(), data.data());
+  return out;
+}
+FN(jboolean, replayCheck)(JNIEnv*, jobject) {
+  std::lock_guard<std::mutex> l(gMutex);
+  return eng().replayCheck();
+}
+FN(void, clearCheck)(JNIEnv*, jobject) {
+  std::lock_guard<std::mutex> l(gMutex);
+  eng().clearCheck();
+}
 FN(void, startTuner)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().startTuner(); }
 FN(jboolean, tuner)(JNIEnv* env, jobject, jfloatArray out) {
   float v[4] = {}; bool ok = eng().tuner(v);

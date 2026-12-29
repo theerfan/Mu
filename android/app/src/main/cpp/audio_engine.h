@@ -16,7 +16,7 @@
 
 namespace mu {
 
-enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3, Wait = 4, Vocal = 5 };
+enum class Mode : int { Idle = 0, Tuner = 1, Calibrate = 2, Play = 3, Wait = 4, Vocal = 5, Check = 6 };
 
 struct EngineStatus {
   int sampleRate = 0, outBufferFrames = 0, outBurst = 0, inputPreset = 0, sessionId = 0;
@@ -43,6 +43,10 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   // ---- UI-thread commands ----
   void setUserOffsetMs(float ms) { userOffsetSec_.store(ms / 1000.0); }
   void startTuner();
+  bool beginCheck(double pluckAt, double duration);
+  std::vector<float> finishCheck();
+  bool replayCheck();
+  bool clearCheck();
   bool tuner(float out[4]);  // freq, confidence, level dB, voiced
   // Wait Mode: stops clicks/backing and listens for the target note/chord.
   void startWait(const int* midis, int n, bool requireAttack);
@@ -119,6 +123,11 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::atomic<bool> backingPlaying_{false};
   std::atomic<float> bandGain_{0.f}, guideGain_{0.f};
   float bandG_ = 0.f, guideG_ = 0.f;  // callback-owned smoothed gains
+  // Input check: analysis writes only in Check mode. Playback reads only after it has stopped.
+  std::vector<int16_t> checkSamples_;
+  std::vector<float> checkLevels_;
+  double checkPluckAt_ = 0;
+  std::atomic<long long> replayStart_{-1};
   // instant reference tone (callback-owned phase/envelope, triggered by atomic seq)
   std::atomic<unsigned> toneSeq_{0};
   std::atomic<float> toneReqFreq_{440.f}, toneReqDur_{0.8f}, toneReqGain_{0.35f};

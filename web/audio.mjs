@@ -148,7 +148,7 @@ export class Audio {
         this.sources.delete(node);
       }
   }
-  click(time, downbeat, group = 'click') {
+  click(time, downbeat, group = 'click', gain = downbeat ? 0.36 : 0.22) {
     const key = downbeat ? 'accent' : 'tick';
     if (!this.cache.has(key)) {
       const buf = this.ctx.createBuffer(1, 2048, 44100);
@@ -157,7 +157,7 @@ export class Audio {
         x[i] = Math.sin((i * 2 * Math.PI * (downbeat ? 1640 : 1100)) / 44100) * Math.exp(-i / 290);
       this.cache.set(key, buf);
     }
-    this.playBuffer(this.cache.get(key), time, downbeat ? 0.36 : 0.22, group);
+    this.playBuffer(this.cache.get(key), time, gain, group);
   }
   note(midi, duration, voice, time, gain, group = 'guide') {
     const dur = clamp(Math.round(duration * 20) / 20, 0.08, 4);

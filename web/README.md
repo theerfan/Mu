@@ -17,7 +17,9 @@ Open **Mu.html** in a current desktop browser. You can copy just that file to an
 
 Open **Audio → Enable input** and allow microphone access. Choose your guitar interface as input and, if available, output. If the browser lists only the default output, choose the amp in system sound settings. **Test output** plays a short note. The guide, clicks, reference tones and imported recordings all use the same output. Plug headphones into your interface for direct guitar monitoring.
 
-Play a string and check the input meter. Select a specific channel if another channel carries effects or playback. Raise detection gain for quiet signals and lower it for clipping. Open **Tuner** and choose a string to lock it. The targets follow the current chart’s tuning and capo. **Auto** uses chromatic tuning.
+Play a string and check the input meter. Select a specific channel if another channel carries effects or playback. Raise detection gain for quiet signals and lower it for clipping. Open **Tuner** and choose a string to lock it. The targets follow the current chart’s tuning and capo. **Auto** uses chromatic tuning. Six-string charts highlight the strings to retune. Use the capo toggle to check an open string before fitting the capo.
+
+With input enabled, open **Audio → Sound check**. Mute the strings through the quiet clicks, then pick once when prompted. **Hear input** replays 7.5 seconds of detector input through the current output. Closing the check discards the clip. The check flags possible bleed only after repeated peaks at a consistent delay.
 
 For Spark GO, choose **Spark GO USB**. [Bluetooth playback takes priority over USB](https://help.positivegrid.com/hc/en-us/articles/13744507508237-Digital-Audio-Input-Priority-Bluetooth-Audio-USB-Audio). If macOS 26 shows the GO only under outputs, check [Positive Grid’s firmware guidance](https://help.positivegrid.com/hc/en-us/articles/43767974444941-How-to-Fix-Spark-GO-USB-Audio-Input-Issue-on-macOS-26).
 
@@ -26,6 +28,10 @@ For Spark GO, choose **Spark GO USB**. [Bluetooth playback takes priority over U
 The mic is optional. **Mic off** turns on live feedback when clicked. **Wait mode** holds each target until you match it or skip. The tuner uses one string at a time. Wear headphones to prevent the guide from registering as your performance. If attacks consistently register late, increase the mic offset in settings.
 
 On the fretboard, correct notes turn green. The label above the playhead shows on time (✓), early (←) or late (→) with the timing offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**. The timing summary counts only correct, timed guitar notes. It shows how far you were from the beat on average, so early and late notes cannot cancel each other out.
+
+Review the two-bar tiles after playing guitar with input enabled. The highlighted passage favors repeated problems. Pick a tile, retry at the current speed, slow down by 15 percentage points, or play in context at full speed. The timed exercise includes the preceding bar if available. Only the selected bars are scored. While looping, open **Loop → Review last loop** to compare attempts. The comparison resets when you change charts.
+
+**H**, **P** and **P.M.** mark hammer-ons, pull-offs and palm muting. Bend distances are in semitones. Technique labels are instructions, and scoring still uses pitch and timing.
 
 Click anywhere on a fret’s visible length to jump to its start. Clear a loop while playing to continue past its previous end.
 

@@ -146,14 +146,15 @@ export function draw(canvas, state) {
       if (width > 35 && size >= 14) text(noteName(ev.pitch + shift), px + 6, row, '#08222a', 12, 700, 'left');
       continue;
     }
-    const tag =
-      ev.chord ||
-      { hammer: 'H', pull: 'P', bend: 'Bend', slide: 'Slide', palm_mute: 'P.M.' }[
-        ev.tech[0]?.type ?? ev.tech[0]
-      ];
+    const tag = ev.cue || ev.chord;
     if (tag && px - lastLabel > 38 && (!state.recent || px > head + 26)) {
-      text(tag.slice(0, 12), px + 12, top * 0.46, ev.chord ? '#f3f6fc' : '#abb4c1', ev.chord ? 16 : 11, 650);
-      lastLabel = px;
+      text(tag.slice(0, 12), px + 12, top * 0.46, ev.cue ? '#73e4fa' : '#f3f6fc', ev.cue ? 13 : 16, 700);
+      lastLabel = px + Math.max(0, tag.length * 7 - 32);
+    }
+    if (ev.slideFrom != null) {
+      const row = y(ev.notes[0].string - 1) - Math.min(gap * 0.55, 24);
+      const rise = ev.cue.endsWith('↗') ? 6 : -6;
+      line(x(ev.slideFrom) + 18, row + rise, px, row - rise, '#73e4fa', 2.5);
     }
     for (const n of ev.notes) {
       const col = result || fretColor(n.fret);

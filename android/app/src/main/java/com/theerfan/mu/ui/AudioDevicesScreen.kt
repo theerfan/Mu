@@ -51,6 +51,11 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
             }
         }
     }
+    var check by remember(ready, AudioSession.generation) { mutableStateOf(false) }
+    if (check && ready) {
+        SoundCheckScreen { check = false }
+        return
+    }
     MuScreen {
         CompositionLocalProvider(LocalOpenAudio provides null) {
             MuTopBar("Audio & display", onBack) {
@@ -90,9 +95,12 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                     }
                     (devices.permissionError ?: error)?.let { Banner(it, MuColors.wrong) }
                     if (ready) {
-                        ChunkyButton("Test output", {
-                            NativeAudio.playTone(440f, 0.65f, 0.10f)
-                        }, Modifier.fillMaxWidth(), height = 48.dp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ChunkyButton("Sound check", { check = true }, Modifier.weight(1f), height = 48.dp)
+                            TextButton(onClick = { NativeAudio.playTone(440f, 0.65f, 0.10f) }) {
+                                Text("Test output", color = MuColors.cyan)
+                            }
+                        }
                     }
                 }
             }

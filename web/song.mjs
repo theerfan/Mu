@@ -69,6 +69,32 @@ function timing(song, end) {
   }
 }
 
+export function addCues(events, source) {
+  const last = new Map(), outgoing = new Set();
+  const slideOut = /^(gp[3-8x]?|musicxml|xml|mxl|tex)$/i.test(source);
+  for (const e of events) {
+    const n = e.notes.length === 1 ? e.notes[0] : null;
+    const prev = last.get(n?.string);
+    const tech = [...e.tech, ...e.notes.flatMap((note) => Array.isArray(note.tech) ? note.tech : [])];
+    const names = tech.map((t) => t?.type ?? t);
+    const incoming = e.notes.map((note) => outgoing.delete(note.string)).some(Boolean);
+    if (slideOut && names.includes('slide') && n) outgoing.add(n.string);
+    if (names.includes('bend')) {
+      const amount = Number(tech.find((t) => t?.type === 'bend')?.semitones);
+      e.cue = amount > 0 && amount <= 24 ? 'Bend +' + amount : 'Bend';
+    } else if (names.includes('hammer')) e.cue = 'H';
+    else if (names.includes('pull')) e.cue = 'P';
+    else if (incoming || (!slideOut && names.includes('slide'))) {
+      e.cue = 'Slide';
+      if (prev && e.t - prev.t <= 2.5) {
+        e.cue += n.fret > prev.fret ? ' ↗' : ' ↘';
+        e.slideFrom = prev.t;
+      }
+    } else if (names.includes('palm_mute')) e.cue = 'P.M.';
+    for (const note of e.notes) last.set(note.string, { t: e.t, fret: note.fret });
+  }
+}
+
 export function prepare(song, fallback = 'Untitled') {
   check(
     song && (song.schema ?? 1) === 1 && Array.isArray(song.events) && song.events.length,
@@ -110,6 +136,7 @@ export function prepare(song, fallback = 'Untitled') {
     event.pitch = Math.max(...event.notes.map((n) => n.midi));
     end = Math.max(end, event.t + event.dur);
   }
+  addCues(events, song.source);
   if (events.at(-1).t >= end - 0.001) end += 0.5;
   const { map, beats } = timing(song, end);
   const sections = (Array.isArray(song.sections) ? song.sections : [])

@@ -83,6 +83,8 @@ class PlayTest {
     @Test fun songTunerUsesSoundingOpenStringsWithoutChangingTheHomeTuner() {
         val drop = Song(tuning = listOf(38, 45, 50, 55, 59, 64))
         assertEquals(38, TunerMath.targets(drop).first())
+        assertEquals(setOf(0), TunerMath.changes(drop.copy(capo = 2)))
+        assertTrue(TunerMath.changes(Song(capo = 3)).isEmpty())
         assertEquals(listOf(40, 47, 52, 57, 61, 66), TunerMath.targets(drop.copy(capo = 2)))
         assertEquals(Song.STANDARD_TUNING, TunerMath.targets(null))
     }

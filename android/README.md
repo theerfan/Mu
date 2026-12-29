@@ -22,7 +22,7 @@ old one (an APK from before this change needs one uninstall).
 ## First run
 
 1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** keeps recording and playback on USB. If Mu cannot open both, it stays silent. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
-2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Mu never plays the captured guitar back through the output.
+2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Live monitoring stays off. You can replay the short clip captured by **Sound check**.
 3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents. When a fading note becomes hard to measure, **Last reading** briefly shows the last reliable value in gray. Pick the string again for a fresh reading.
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
 5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
@@ -30,6 +30,17 @@ old one (an APK from before this change needs one uninstall).
 Watch the label above the playhead. Correct notes turn green. A check means on time, and arrows show early (←) or late (→) with the offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**.
 
 The whole app follows rotation. Switch on **Audio → Keep landscape** to stay sideways across screens, either side up.
+
+## Sound check
+
+Open **Audio → Sound check**. Confirm the input, output and calibration status. Wear headphones and mute
+the strings through five quiet clicks. When the prompt turns green, pick one open string and let it ring.
+Tap **Hear input** to replay the 7.5 seconds of detector input through the selected output. The clip stays
+in memory until you retry, leave the check or lose the connection. Regular practice does not record takes.
+
+A repeated series of peaks at a consistent delay suggests playback bleed. Try a lower playback volume
+and compare a clean amp preset. The noise level is measured before the clicks. Decay shows how far the
+level fell in one second, when the recording extends that far beyond the peak.
 
 ## Spark GO USB on Android (experimental)
 
@@ -81,7 +92,19 @@ Drive, a chat app) and pick Mu. Imported songs live in app storage; delete them 
 
 ## Play screen
 Tap **Tune for song** in setup to use the chart’s open strings. If a capo is specified, put it on first.
-The tuner adjusts the targets for that fret. The home tuner stays in standard tuning.
+The tuner adjusts the targets for that fret. Tap **Capo** to check the strings with the capo off.
+On six-string charts, changed strings have a gold ring. A single change selects that string automatically.
+The home tuner stays in standard tuning.
+
+**Practice this part** on the results screen suggests a passage using missed notes, pitch and timing.
+Select a tile to inspect that passage. Tap the green button to retry at the last speed, slow down by
+15 percentage points, or use **In context** for full speed with the adjacent bars. The previous bar
+leads you in when available. Only the selected bars count. Mu keeps the last two attempts per passage
+while the arrangement is open, including completed loops.
+
+On the fretboard, **H** means hammer-on, **P** means pull-off, and **P.M.** means palm mute.
+A slide points toward the destination fret. Bend amounts are in semitones. These are playing instructions.
+Mu grades pitch and timing without trying to verify your fingering.
 
 Tap the fretboard or press Back to pause. Use the timeline below the pause panel to jump to a note or drag
 from either end to set a loop. **Loop 4 bars** starts at the beginning of the current bar and follows meter

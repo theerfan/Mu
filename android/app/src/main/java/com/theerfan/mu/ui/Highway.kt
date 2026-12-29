@@ -37,6 +37,7 @@ import com.theerfan.mu.song.Song
 import com.theerfan.mu.song.SongEvent
 import com.theerfan.mu.song.SongNote
 import com.theerfan.mu.song.Timing
+import com.theerfan.mu.song.cues
 import kotlin.math.hypot
 
 private val ResultInk = Color(0xFF151922)
@@ -142,6 +143,12 @@ fun Highway(
         latest?.let {
             measurer.measure(it.resultText(song.events.getOrNull(it.index)?.isChord == true),
                 TextStyle(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold))
+        }
+    }
+    val cues = remember(song) { song.cues() }
+    val cueText = remember(cues, measurer) {
+        cues.filterNotNull().map { it.label }.distinct().associateWith {
+            measurer.measure(it, TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black))
         }
     }
     val fretText = remember(song, measurer) {
@@ -348,6 +355,43 @@ fun Highway(
 
 
         drawChordCards(chords, songTime, times, strings, cardTitle, fretNums, boardTop, nowU)
+        // Labels sit over the destination fret. Never obscure its number or the result stamp.
+        var right = gutterW
+        i = Timing.firstAtOrAfter(times, tMin)
+        while (i < times.size && times[i] <= tMax) {
+            val cue = cues[i]
+            if (cue != null) {
+                val x = u(times[i]) + headW / 2
+                val note = song.events[i].notes.singleOrNull()
+                val y = if (note == null) boardTop - 13.dp.toPx() else sy(note.string) - nh * .5f - 8.dp.toPx()
+                val layout = cueText.getValue(cue.label)
+                val half = layout.size.width / 2f + 5.dp.toPx()
+                val left = x - half
+                if (left > right && (latest == null || x > nowU + headW || y > boardTop)) {
+                    val prev = cue.from?.let { u(times[it]) + headW / 2 }
+                    if (prev != null && left - prev > 8.dp.toPx()) {
+                        val start = Offset(maxOf(prev, gutterW), y + 6.dp.toPx())
+                        val end = Offset(left, y)
+                        if (cue.slide) {
+                            val down = cue.label.endsWith("↘")
+                            drawLine(MuColors.cyan, if (down) start.copy(y = y - 5.dp.toPx()) else start,
+                                if (down) end.copy(y = y + 5.dp.toPx()) else end, 2.dp.toPx(), StrokeCap.Round)
+                        } else {
+                            val arc = Path().apply {
+                                moveTo(start.x, start.y)
+                                quadraticTo((start.x + left) / 2, y - 12.dp.toPx(), left, y)
+                            }
+                            drawPath(arc, MuColors.cyan, style = Stroke(1.7.dp.toPx()))
+                        }
+                    }
+                    val h0 = layout.size.height + 2.dp.toPx()
+                    drawRoundRect(Color(0xF00C3945), Offset(left, y - h0 / 2), Size(half * 2, h0), CornerRadius(5.dp.toPx()))
+                    drawText(layout, topLeft = Offset(x - layout.size.width / 2, y - layout.size.height / 2))
+                    right = x + half
+                }
+            }
+            i++
+        }
         if (latest != null && resultText != null) drawResultLabel(latest, resultText, nowU, boardTop)
     }
 }

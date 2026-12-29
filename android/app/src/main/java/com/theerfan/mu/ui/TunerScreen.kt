@@ -66,6 +66,10 @@ import kotlin.math.sin
 object TunerMath {
     fun targets(song: Song?) = song?.let { s -> s.tuning.map { it + s.capo } } ?: Song.STANDARD_TUNING
 
+    // Compare the open strings before applying the capo. It shifts every sounding pitch equally.
+    fun changes(song: Song?): Set<Int> = if (song == null || song.stringCount != Song.STANDARD_TUNING.size) emptySet()
+        else song.tuning.indices.filterTo(mutableSetOf()) { song.tuning[it] != Song.STANDARD_TUNING[it] }
+
     /** Nearest note and deviation in cents. */
     fun nearest(hz: Double): Pair<Int, Double> { val m = Notes.hzToMidi(hz); val n = m.roundToInt(); return n to (m - n) * 100 }
     fun centsFrom(hz: Double, targetMidi: Int) = (Notes.hzToMidi(hz) - targetMidi) * 100.0
@@ -89,8 +93,13 @@ fun TunerScreen(
     song: Song? = null, session: Pair<Boolean, String?>? = null,
 ) {
     MuScreen {
-        var locked by rememberSaveable { mutableStateOf<Int?>(null) }
+        val changed = remember(song) { TunerMath.changes(song) }
+        var locked by rememberSaveable { mutableStateOf(changed.singleOrNull()) }
+        var capoOn by rememberSaveable { mutableStateOf(true) }
         MuTopBar("Tuner", onBack) {
+            if (song != null && song.capo > 0) TextButton(onClick = { capoOn = !capoOn }) {
+                Text(if (capoOn) "✓ Capo ${song.capo}" else "Capo off", color = if (capoOn) MuColors.star else MuColors.textDim)
+            }
             TextButton(onClick = { locked = null }) {
                 Text(if (locked == null) "✓ Auto" else "Auto", color = MuColors.cyan, fontWeight = FontWeight.Bold)
             }
@@ -99,9 +108,9 @@ fun TunerScreen(
         KeepScreenOn()
         // Song setup already owns the USB stream. Keep the same connection while tuning.
         val (ready, error) = session ?: rememberAudio(true)
-        val tuning = remember(song) { TunerMath.targets(song) }
+        val tuning = remember(song, capoOn) { if (capoOn || song == null) TunerMath.targets(song) else song.tuning }
         val name = song?.tuningLabel ?: "Standard"
-        val label = if (song != null && song.capo > 0) "$name · capo ${song.capo}" else name
+        val label = name
         var freq by remember { mutableFloatStateOf(0f) }
         var level by remember { mutableFloatStateOf(-100f) }
         var voiced by remember { mutableStateOf(false) }
@@ -131,12 +140,12 @@ fun TunerScreen(
             }
         }
         if (error != null) Banner(error, MuColors.wrong, Modifier.padding(horizontal = 20.dp))
-        TunerDisplay(freq.toDouble(), voiced && ready, holding, level, ready, locked, tuning, label) { locked = it }
+        TunerDisplay(freq.toDouble(), voiced && ready, holding, level, ready, locked, tuning, label, changed) { locked = it }
     }
 }
 
 @Composable
-private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level: Float, ready: Boolean, locked: Int?, tuning: List<Int>, tuningLabel: String, onLock: (Int) -> Unit) {
+private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level: Float, ready: Boolean, locked: Int?, tuning: List<Int>, tuningLabel: String, changed: Set<Int>, onLock: (Int) -> Unit) {
     val note = if (voiced) TunerMath.nearest(freq).first else -1
     val near = locked ?: if (voiced) TunerMath.nearestString(freq, tuning) else -1
     val midi = tuning.getOrNull(near)
@@ -181,7 +190,9 @@ private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level:
                         }
                     }
                 }
-                Headstock(tuning, near, inTune, onLock)
+                if (changed.isNotEmpty()) Text("Retune " + changed.sorted().joinToString(" · ") { "string ${tuning.size - it}" },
+                    color = MuColors.star, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Headstock(tuning, near, inTune, changed, onLock)
                 LevelMeter(level)
                 Text(if (ready) AudioSession.route.input?.label ?: "System input" else "Input inactive",
                     color = MuColors.textDim, fontSize = 13.sp, maxLines = 1)
@@ -231,12 +242,12 @@ private fun Dial(width: androidx.compose.ui.unit.Dp, needle: Float, color: Color
 
 /** Tap either bank of pegs to lock one target, even when the pitch crosses another note. */
 @Composable
-private fun Headstock(tuning: List<Int>, near: Int, inTune: Boolean, onLock: (Int) -> Unit) {
+private fun Headstock(tuning: List<Int>, near: Int, inTune: Boolean, changed: Set<Int>, onLock: (Int) -> Unit) {
     val split = (tuning.size + 1) / 2
     val left = (0 until split).reversed()
     val right = split until tuning.size
     Row(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in left) StringPeg(tuning, i, near == i, inTune, onLock) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in left) StringPeg(tuning, i, near == i, inTune, i in changed, onLock) }
         Canvas(Modifier.weight(1f).height((58 * split - 6).dp).padding(horizontal = 14.dp)) {
             val w = size.width; val h = size.height
             val body = Path().apply {
@@ -262,17 +273,17 @@ private fun Headstock(tuning: List<Int>, near: Int, inTune: Boolean, onLock: (In
                 drawCircle(Color(0xFFC9CBD0), 7.dp.toPx(), Offset(px, py))
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in right) StringPeg(tuning, i, near == i, inTune, onLock) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in right) StringPeg(tuning, i, near == i, inTune, i in changed, onLock) }
     }
 }
 
 @Composable
-private fun StringPeg(tuning: List<Int>, i: Int, active: Boolean, inTune: Boolean, onLock: (Int) -> Unit) {
+private fun StringPeg(tuning: List<Int>, i: Int, active: Boolean, inTune: Boolean, changed: Boolean, onLock: (Int) -> Unit) {
     val lane = MuColors.strings[(tuning.lastIndex - i) % MuColors.strings.size]
     val bg = when { active && inTune -> MuColors.perfect; active -> lane; else -> MuColors.surfaceHi }
     val label = Notes.midiName(tuning[i])
     Box(Modifier.size(52.dp).clip(CircleShape).background(bg)
-        .border(2.dp, if (active) Color.White.copy(alpha = 0.6f) else lane.copy(alpha = 0.5f), CircleShape)
+        .border(if (changed) 3.dp else 2.dp, if (changed) MuColors.star else if (active) Color.White.copy(alpha = 0.6f) else lane.copy(alpha = 0.5f), CircleShape)
         .semantics { contentDescription = "String ${tuning.size - i}, $label"; selected = active }
         .clickable(role = Role.Button) { onLock(i) }, contentAlignment = Alignment.Center) {
         Text(label, color = if (active) MuColors.onPrimary else Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)

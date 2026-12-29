@@ -90,6 +90,7 @@
 </dialog>
 <dialog id="songsDlg"><h2>Choose a song</h2><div class="list"></div><button class="outline wide" id="another"><i data-icon="plus"></i>Import song</button></dialog>
 <dialog id="loopDlg">
+  <button class="outline wide" id="reviewLoop" hidden>Review last loop</button>
   <h2>Loop a passage</h2>
   <div class="fields"><label>Start (s) <input type="number" step=".001" id="a" min="0"></label><label>End (s) <input type="number" step=".001" id="b" min="0"></label></div>
   <div class="fields"><button id="markA" class="outline">Use current time</button><button id="markB" class="outline">Use current time</button></div>
@@ -124,10 +125,23 @@
   <label id="outputRow">Output <select id="outputDevice"><option value="">System default</option></select></label>
   <p id="systemOutput" hidden>Choose the output in your system sound settings. This browser uses the system output.</p>
   <p class="error" role="alert"></p>
+  <button class="outline wide" id="soundCheck" hidden>Sound check · hear input</button>
   <div class="fields"><button class="outline" id="testOutput">Test output</button><button class="primary" id="deviceDone">Done</button></div>
+</dialog>
+<dialog id="checkDlg">
+  <h2>Sound check</h2>
+  <small id="checkRoute"></small>
+  <h3 id="checkStatus" aria-live="polite"></h3>
+  <progress id="checkMeter" max="7.5" hidden></progress>
+  <p id="checkLevels"></p><p id="checkBleed"></p>
+  <p>Wear headphones. The recording stays in memory and is erased when you close this check.</p>
+  <p class="error" role="alert"></p>
+  <button id="checkPlay" class="primary wide" hidden>Hear input</button>
+  <button id="checkStart" class="outline wide">Start 7.5 s check</button>
 </dialog>
 <dialog id="tuneDlg">
   <h2>Guitar tuner</h2>
+  <div class="fields"><small id="retune"></small><button class="outline" id="capoCheck" hidden></button></div>
   <div id="pitch">—</div><div id="scale"><div id="needle"></div></div>
   <div class="fields"><span>−50</span><strong id="cents">Play one string</strong><span>+50</span></div>
   <div id="tuning" role="group" aria-label="Target string, low to high"></div>
@@ -144,7 +158,7 @@
   <p>Use the loop button to repeat a section or a custom time range. Space toggles playback. The arrow keys step between notes.</p>
   <small>Mu uses alphaTab under MPL 2.0. <a href="https://github.com/CoderLine/alphaTab" target="_blank" rel="noopener">alphaTab source</a></small>
 </dialog>
-<dialog id="resultsDlg"><h2>Practice complete</h2><p id="stats"></p><p id="timingStats" hidden></p><button id="again" class="primary wide">Play again</button></dialog>
+<dialog id="resultsDlg"><h2>Practice complete</h2><p id="stats"></p><p id="timingStats" hidden></p><section id="practice" hidden></section><button id="again" class="primary wide">Play again</button></dialog>
 <div id="drop" hidden>Drop a score or recording here</div>
 <script>/* JS */</script>
 </body></html>

@@ -90,6 +90,9 @@ import com.theerfan.mu.audio.BackingBuilder
 import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.BandMode
 import com.theerfan.mu.audio.CalibrationStore
+import com.theerfan.mu.play.Passage
+import com.theerfan.mu.play.PassageResult
+import com.theerfan.mu.play.PracticeBook
 import com.theerfan.mu.audio.GuideMode
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.audio.SynthNotes
@@ -197,6 +200,9 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
     val times = remember(speed, song) { Timing.expected(song, speed.toDouble()).times }
     val grid = remember(song) { Timing.grid(song) }
+    val book = remember(song) { PracticeBook(song, grid) }
+    var reviews by remember(song) { mutableStateOf<List<PassageResult>>(emptyList()) }
+    var focus by remember(song) { mutableStateOf<Passage?>(null) }
     val beats = remember(grid, speed) { DoubleArray(grid.times.size) { grid.times[it] / speed } }
     var countdown by remember { mutableStateOf<Timing.Countdown?>(null) }
     fun shortCount(pos: Double) = maxOf(2, grid.at(pos).count / 2)
@@ -284,8 +290,10 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val curLoop = loop
             val t0 = (p100 / sp).coerceIn(0.0, grid.end / sp)
             val exp = Timing.expected(song, sp)
-            val from = (fromOverride ?: Timing.firstAtOrAfter(exp.times, t0 - 0.0005 / sp)).coerceIn(0, exp.times.size)
-            val to = curLoop?.let { Timing.loopEndIndex(exp.times, it.endInclusive / sp).coerceAtLeast(from) } ?: exp.times.size
+            // Backing and the fretboard include lead-in/context bars. The scorer never sees those targets.
+            val limit = focus?.until ?: curLoop?.let { Timing.loopEndIndex(exp.times, it.endInclusive / sp) } ?: exp.times.size
+            val from = (fromOverride ?: Timing.firstAtOrAfter(exp.times, t0 - 0.0005 / sp)).coerceIn(focus?.first ?: 0, limit)
+            val to = limit
             val n0 = exp.counts.take(from).sum()
             val n1 = n0 + exp.counts.slice(from until to).sum()
             NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
@@ -335,6 +343,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         preparing = null
         NativeAudio.stopAll()
         waitingIndex = null; waitHint = null
+        reviews = book.record(judged, speed)
         val isCleanFull = !practice && !waitMode && completed
         val s = if (isCleanFull) summarize(judged.values.toList(), times.size) { song.events[it].isChord }.copy(extra = extraCount)
         else {
@@ -405,6 +414,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         val loopEnd = curLoop?.let { it.endInclusive / sp }
 
         fun recordJudgement(j: Judgement) {
+            if (j.kind == Kind.EXTRA && focus?.let { songTime * sp < it.start || songTime * sp >= it.end } == true) return
             if (j.kind == Kind.EXTRA) extraCount++
             if (j.kind != Kind.EXTRA && j.index >= 0) judged[j.index] = j
             // Incidental noise should not displace feedback on a scored target.
@@ -547,12 +557,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             }
             "loop" -> {
                 val activeLoop = loop
-                if (activeLoop == null) {
+                if (activeLoop == null || focus != null) {
                     finishRun(completed = false)
                 } else {
                     practice = true
                     // In Wait mode base0 advances after every match. Score and reset the whole loop.
                     val loopFirst = Timing.firstAtOrAfter(tt, (activeLoop.start - 0.0005) / sp).coerceAtMost(endIdx)
+                    reviews = book.record(judged, speed, loopFirst, endIdx)
                     var nextSpeed = speed
                     // Optional Auto Speed-Up: only when user explicitly toggled it ON, and only on clean loops (>= 85%).
                     if (autoSpeedUp && speed < 0.995f && endIdx > loopFirst) {
@@ -619,7 +630,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 calibrated = calibrated, routeLabel = route.label,
                 onBack = onBack, onCalibrate = onCalibrate, onTune = { phase = Phase.TUNING },
                 onStart = {
-                    resetStats(); practice = waitMode; loop = null; pos = 0.0
+                    resetStats(); practice = waitMode; loop = null; focus = null; pos = 0.0
                     playFrom(0.0)
                 },
                 preparing = preparing,
@@ -649,6 +660,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val nowMs = System.currentTimeMillis()
             val activeToast = statusToast?.takeIf { nowMs < statusToastUntilMs }
             val liveBanner: Pair<String, Color>? = when {
+                focus != null && shown * speed < focus!!.start -> "Lead-in · ${focus!!.label} next" to MuColors.cyan
+                focus != null && shown * speed >= focus!!.end -> "Play through · score complete" to MuColors.primary
                 activeToast != null -> activeToast
                 waitingIndex != null && waitHint != null -> (waitHint!! to MuColors.cyan)
                 last?.kind == Kind.WRONG || last?.kind == Kind.PARTIAL -> {
@@ -668,6 +681,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     ScrubMinimap(song, times, shown, grid.end / speed, judged, loop?.let { l -> l.start / speed..l.endInclusive / speed },
                         onSeek = { seek(it) },
                         onLoop = { l ->
+                            focus = null
                             loop = l?.let { it.start * speed..it.endInclusive * speed }
                             if (l != null) practice = true
                             if (phase != Phase.PLAYING) {
@@ -687,7 +701,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         song = song, grid = grid, pos = pos, speed = speed, onSpeed = { changeSpeed(it) },
                         waitMode = waitMode, onWaitMode = { waitMode = it; if (it) practice = true },
                         autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
-                        loop = loop, onLoop = { l -> loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
+                        loop = loop, onLoop = { l -> focus = null; loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
                         onResume = { playFrom(pos) },
                         onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
                         onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing, audioError = error ?: backingError,
@@ -697,7 +711,18 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 Highway(song, speed.toDouble(), times, beats, grid, shown, judged, it, waitingIndex = waitingIndex, latest = last.takeUnless { paused })
             }
         }
-        Phase.RESULTS -> MuScreen { Results(summary, finished, practice, newBest, onRetry = { phase = Phase.SETUP }, onBack = onBack) }
+        Phase.RESULTS -> MuScreen {
+            Results(summary, finished, practice, newBest, onRetry = { phase = Phase.SETUP }, onBack = onBack) {
+                PracticeCard(reviews, focus, ready, preparing, error ?: backingError) { part, tempo, context ->
+                    resetStats()
+                    focus = part
+                    practice = true
+                    loop = part.window(context)
+                    phase = Phase.PAUSED
+                    playFrom(part.before, useSpeed = tempo)
+                }
+            }
+        }
     }
 }
 
@@ -1221,7 +1246,7 @@ private fun CountIn(countdown: Timing.Countdown, songTime: Double) {
 // ---------------------------------------------------------------- results
 
 @Composable
-private fun Results(s: Summary?, finished: Boolean, practice: Boolean, newBest: Boolean, onRetry: () -> Unit, onBack: () -> Unit) {
+private fun Results(s: Summary?, finished: Boolean, practice: Boolean, newBest: Boolean, onRetry: () -> Unit, onBack: () -> Unit, review: @Composable () -> Unit) {
     MuTopBar("", onBack)
     if (s == null) { Text("No result", Modifier.padding(20.dp), color = MuColors.textDim); return }
     val earned = stars(s.score, s.maxScore)
@@ -1237,6 +1262,7 @@ private fun Results(s: Summary?, finished: Boolean, practice: Boolean, newBest: 
                     MuColors.cyan, action = "Check audio", onAction = open)
             }
         }
+        review()
         BigStars(earned)
         val shown = remember { Animatable(0f) }
         LaunchedEffect(s) { shown.animateTo(s.score.toFloat(), tween(1300)) }

@@ -3,9 +3,11 @@ import exercise1 from '../importer/samples/exercise1.json';
 import exercise2 from '../importer/samples/exercise2.json';
 import { prepare, importFile, textTab, pcs, noteName, standard, lowerBound, at, clamp } from './song.mjs';
 import { Audio } from './audio.mjs';
+import { soundCheck } from './sound-check.mjs';
 import { devicePanel } from './devices.mjs';
 import { recordingSong, waveform } from './recording.mjs';
 import { icon } from './icons.mjs';
+import { passages, review, practicePanel } from './practice.mjs';
 import { cover, draw } from './chart.mjs';
 import { noteResult, timingSummary } from './feedback.mjs';
 
@@ -43,8 +45,10 @@ let drag = false,
   micRequest = 0,
   loadRequest = 0;
 const rail = $('seek').parentElement;
-const devices = devicePanel(audio, { modal, startMic, stopMic, pause, warn });
+const check = soundCheck(audio, modal, warn);
+const devices = devicePanel(audio, { modal, startMic, stopMic, pause, warn, check });
 let targetMidi = null;
+let parts = [], drill = null, lastLoop = null;
 
 function warn(message = '') {
   const dlg = document.querySelector('dialog[open] .error');
@@ -59,9 +63,9 @@ function feedback(message = '', bad = false) {
   $('feedback').classList.toggle('bad', bad);
 }
 let resultTimer;
-function mark(i, correct, result, offset) {
+function mark(i, correct, result, offset, miss = false) {
   state.hits += Number(correct) - Number(state.marks.get(i)?.correct ?? false);
-  const mark = { correct, result, offset };
+  const mark = { correct, result, offset, miss };
   state.marks.set(i, mark);
   if (result && !state.voice) {
     state.recent = mark;
@@ -131,6 +135,7 @@ function choose(song) {
   clearScore();
   warn();
   state.song = song;
+  parts = song.file ? [] : passages(song);
   state.pos = 0;
   state.shift = 0;
   $('transpose').value = 0;
@@ -188,6 +193,7 @@ function choose(song) {
   render();
 }
 function setLoop(range) {
+  drill = lastLoop = null;
   state.loop = range;
   pressed('loop', !!range);
   $('clearLoop').hidden = !range;
@@ -296,8 +302,10 @@ async function play(lead = true) {
       if (token === pendingPlay) run.frame = requestAnimationFrame(frame);
       return;
     }
-    const base = lowerBound(song.events, pos - 0.001),
-      to = lowerBound(song.events, endTime() - 1e-6);
+    const first = lowerBound(song.events, pos - 0.0005),
+      last = lowerBound(song.events, endTime() - 1e-6),
+      to = drill?.until ?? last,
+      base = Math.min(to, Math.max(first, drill?.first ?? 0));
     if (state.wait && base >= to) throw Error('No targets left in this passage. Restart or change the loop.');
     if (pos === startTime()) clearScore();
     const beat = at(song.beats, pos),
@@ -307,7 +315,8 @@ async function play(lead = true) {
     run = {
       base,
       to,
-      next: base,
+      next: state.wait ? base : first,
+      guideEnd: last,
       beat: lowerBound(song.beats, pos - 0.001),
       band: lowerBound(song.backing, pos - 0.001),
       start: pos,
@@ -341,7 +350,7 @@ function schedule() {
   const t = (audio.now - run.origin) * speed;
   const limit = Math.min(t + 0.16 * speed, endTime());
   const when = (v) => run.origin + v.t / speed;
-  while (run.next < run.to && song.events[run.next].t < limit) {
+  while (run.next < run.guideEnd && song.events[run.next].t < limit) {
     const ev = song.events[run.next++];
     if (state.guide && ev.t >= t - 0.05) preview(ev, when(ev));
   }
@@ -393,6 +402,14 @@ function frame() {
     feedback();
     run.counting = false;
   }
+  if (drill && t >= run.start && t < drill.t && !state.recent) {
+    feedback('Lead-in · ' + drill.label + ' next');
+    run.leading = true;
+  } else if (run.leading) {
+    run.leading = false;
+    if (!state.recent) feedback();
+  }
+  if (drill && t >= drill.end) feedback('Play through · score complete');
   schedule();
   render();
   if (t >= endTime() + (audio.mic && !state.voice ? 0.32 * state.speed : 0)) {
@@ -410,19 +427,35 @@ function complete() {
   pause();
   state.pos = startTime();
   render();
-  if (state.loop) {
+  const done = drill;
+  const results = state.voice || !state.marks.size ? [] : review(parts, state.marks, state.speed);
+  const take = { hits: state.hits, total: state.marks.size, timing: timingSummary(state.marks), results, done };
+  if (done) {
+    setLoop(null);
+    state.pos = 0;
+    render();
+  } else if (state.loop) {
+    if (results.length) lastLoop = take;
     play(false);
     return;
   }
-  const hits = state.hits;
-  const total = state.marks.size;
+  showResults(take);
+}
+function showResults({ hits, total, timing, results, done }) {
+  $('again').textContent = done ? 'Play whole song' : 'Play again';
   $('stats').textContent = total
     ? hits + ' of ' + total + ' targets matched (' + Math.round((hits / total) * 100) + '%).'
     : state.song.title + ' · ' + time(state.song.end);
-  const timing = timingSummary(state.marks);
   $('timingStats').textContent = timing;
   $('timingStats').hidden = !timing;
   $('resultsDlg').showModal();
+  practicePanel($('practice'), results, done, (part, speed, context) => {
+    $('resultsDlg').close();
+    state.speed = speed;
+    setLoop({ t: part.before, end: context ? part.after : part.end });
+    drill = part;
+    seek(part.before, true, true);
+  });
 }
 function hold() {
   const ev = state.song.events[run.next];
@@ -476,7 +509,7 @@ function judge(n) {
     const i = run.base + index;
     const notes = state.song.events[i].notes;
     const result = noteResult(kind, grade, dt, notes.length > 1, false, midi);
-    mark(i, kind === 0, result, dt);
+    mark(i, kind === 0, result, dt, kind === 3);
     feedback(kind === 2 ? mismatch(midi, missing, extra, notes) : result.text, kind !== 0);
   }
 }
@@ -484,6 +517,7 @@ function micBlock(block) {
   devices.meter(block);
   const { samples, time } = block;
   audio.write(samples);
+  if ($('checkDlg').open) return check.feed(block);
   if ($('tuneDlg').open) {
     const freq = core.tune(samples.length);
     if (freq < 0) return;
@@ -571,6 +605,7 @@ function syncMic() {
   pressed('wait', state.wait);
 }
 function stopMic() {
+  if ($('checkDlg').open) check.close();
   micRequest++;
   if (audio.mic && run) pause();
   audio.disconnect();
@@ -655,6 +690,7 @@ function openLoop() {
   $('a').value = (state.loop?.t ?? section.t).toFixed(3);
   $('b').value = (state.loop?.end ?? section.end).toFixed(3);
   $('unloop').hidden = !state.loop;
+  $('reviewLoop').hidden = !lastLoop || state.voice;
   list(
     'loopDlg',
     state.song.sections,
@@ -808,31 +844,47 @@ $('wait').onclick = async () => {
 $('tuner').onclick = () => {
   modal('tuneDlg');
   tunerOwnsMic = !audio.mic;
-  const strings = (state.song.tuning ?? standard).map((m) => m + (state.song.capo ?? 0));
-  const choices = [null, ...strings].map((midi, index) => {
-    const b = document.createElement('button');
-    b.className = 'outline';
-    b.textContent = midi == null ? 'Auto' : noteName(midi);
-    if (index) b.setAttribute('aria-label', 'String ' + (strings.length + 1 - index) + ' ' + noteName(midi));
-    b.onclick = () => {
-      core.resetTuner();
-      lastPitchTime = -Infinity;
-      targetMidi = midi;
-      for (const button of choices) button.setAttribute('aria-pressed', String(b === button));
-      $('pitch').textContent = '—';
-      $('pitch').style.color = '';
-      $('cents').textContent = 'Play one string';
-      $('needle').style.left = '50%';
-      $('reference').hidden = !index;
-      $('target').textContent = index
-        ? 'String ' + (strings.length + 1 - index) + ' · ' + noteName(midi) + ' · ' +
-          (440 * 2 ** ((midi - 69) / 12)).toFixed(1) + ' Hz'
-        : 'Auto · nearest note';
-    };
-    return b;
-  });
-  $('tuning').replaceChildren(...choices);
-  choices[0].click();
+  const open = state.song.tuning ?? standard;
+  const changed = open.length === standard.length ? open.map((m, i) => m === standard[i] ? -1 : i).filter(i => i >= 0) : [];
+  $('retune').textContent = changed.length ? 'Retune ' + changed.map(i => 'string ' + (open.length - i)).join(' · ') : '';
+  const capo = state.song.capo ?? 0;
+  $('capoCheck').hidden = !capo;
+  let capoOn = true;
+  $('capoCheck').onclick = () => {
+    capoOn = !capoOn;
+    buildTargets([...$('tuning').children].findIndex(b => b.getAttribute('aria-pressed') === 'true'));
+  };
+  function buildTargets(selection) {
+    $('capoCheck').textContent = capoOn ? 'Capo ' + capo : 'Capo off';
+    pressed('capoCheck', capoOn);
+    const strings = open.map(m => m + (capoOn ? capo : 0));
+    const choices = [null, ...strings].map((midi, index) => {
+      const b = document.createElement('button');
+      b.className = 'outline';
+      b.textContent = midi == null ? 'Auto' : noteName(midi);
+      if (changed.includes(index - 1)) b.classList.add('retune');
+      if (index) b.setAttribute('aria-label', 'String ' + (strings.length + 1 - index) + ' ' + noteName(midi));
+      b.onclick = () => {
+        core.resetTuner();
+        lastPitchTime = -Infinity;
+        targetMidi = midi;
+        for (const button of choices) button.setAttribute('aria-pressed', String(b === button));
+        $('pitch').textContent = '—';
+        $('pitch').style.color = '';
+        $('cents').textContent = 'Play one string';
+        $('needle').style.left = '50%';
+        $('reference').hidden = !index;
+        $('target').textContent = index
+          ? 'String ' + (strings.length + 1 - index) + ' · ' + noteName(midi) + ' · ' +
+            (440 * 2 ** ((midi - 69) / 12)).toFixed(1) + ' Hz'
+          : 'Auto · nearest note';
+      };
+      return b;
+    });
+    $('tuning').replaceChildren(...choices);
+    choices[selection].click();
+  }
+  buildTargets(changed.length === 1 ? changed[0] + 1 : 0);
   syncMic();
 };
 $('reference').onclick = async () => {
@@ -857,6 +909,11 @@ $('click').onclick = () => {
   if (!state.click) audio.stop('click');
 };
 $('loop').onclick = openLoop;
+$('reviewLoop').onclick = () => {
+  if (!lastLoop) return;
+  $('loopDlg').close();
+  showResults(lastLoop);
+};
 $('clearLoop').onclick = $('unloop').onclick = () => applyLoop(null);
 $('markA').onclick = () => ($('a').value = Math.max(0, state.pos).toFixed(3));
 $('markB').onclick = () => ($('b').value = Math.max(0, state.pos).toFixed(3));
@@ -865,6 +922,7 @@ for (const id of ['guitar', 'sing'])
   $(id).onclick = () => {
     pause();
     clearScore();
+    if (drill) setLoop(null);
     state.voice = id === 'sing';
     pressed('sing', state.voice);
     pressed('guitar', !state.voice);

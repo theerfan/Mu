@@ -32,6 +32,7 @@ await page.addInitScript(() => {
         osc.frequency.value = 82.407;
         if (audio.deviceId?.exact === 'test-guitar') {
           const stereo = context.createChannelMerger(2), gain = context.createGain();
+          window.testGain = gain.gain;
           gain.gain.value = 0.05;
           osc.connect(gain).connect(stereo, 0, 1);
           stereo.connect(destination);
@@ -151,6 +152,10 @@ try {
   await wait('feedback', 'Matched');
   await wait('stats', '1 of 1');
   assert.ok(await page.locator('#timingStats').isHidden());
+  await page.locator('#practice .primary').click();
+  await page.waitForSelector('#resultsDlg');
+  await wait('practice', 'Previous');
+  assert.match(await text('stats'), /1 of 1/);
   await close();
   await click('sing');
   await click('play');
@@ -179,7 +184,21 @@ try {
   await wait('peak', 'dBFS');
   await page.locator('#boost').fill('10');
   await wait('gain', '+10 dB');
-  await click('deviceDone');
+  await click('soundCheck');
+  await page.evaluate(() => {
+    const t = window.signal.currentTime;
+    window.testGain.setValueAtTime(0, t);
+    window.testGain.setValueAtTime(0.05, t + 4.8);
+  });
+  await click('checkStart');
+  await page.waitForSelector('#checkPlay', { timeout: 12000 });
+  await wait('checkStatus', 'E2');
+  await wait('checkBleed', 'No repeated');
+  await click('checkPlay');
+  await wait('checkPlay', 'Stop');
+  await close();
+  await page.waitForFunction(() => document.querySelector('#checkPlay').hidden);
+  console.log('PASS guided input capture, pitch report, replay and close');
   await click('tuner');
   await wait('pitch', 'E2');
   await page.evaluate(() => window.testStream.getAudioTracks()[0].dispatchEvent(new Event('ended')));
@@ -188,6 +207,16 @@ try {
   await close();
   await wait('mic', 'Mic off');
   console.log('PASS interface selection, detection gain, input meter and right-channel E2');
+  await click('import');
+  await fill('tab', 'Capo 2\ne|--------|\nB|--------|\nG|--------|\nD|--------|\nA|--------|\nD|0-------|');
+  await click('paste');
+  await click('tuner');
+  await wait('retune', 'string 6');
+  await wait('target', '82.4 Hz');
+  await click('capoCheck');
+  await wait('target', '73.4 Hz');
+  await close();
+  console.log('PASS Drop D automatic target and capo toggle');
   await page.setViewportSize({ width: 1120, height: 740 });
   const wav = fileURLToPath(new URL('../../dsp/test/wavs/sequence_E2_A2_G3_E4.wav', import.meta.url));
   await click('import');

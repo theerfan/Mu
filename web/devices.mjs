@@ -1,5 +1,5 @@
 // Device choices are local to this tab. Only Enable input requests mic access.
-export function devicePanel(audio, { modal, startMic, stopMic, pause, warn }) {
+export function devicePanel(audio, { modal, startMic, stopMic, pause, warn, check }) {
   const $ = (id) => document.getElementById(id);
   const api = navigator.mediaDevices;
   const initialHint = $('deviceHint').textContent;
@@ -45,6 +45,7 @@ export function devicePanel(audio, { modal, startMic, stopMic, pause, warn }) {
     }
   }
   function sync() {
+    $('soundCheck').hidden = !audio.mic;
     const track = audio.stream?.getAudioTracks()[0];
     $('enableInput').textContent = track ? 'Turn input off' : 'Enable input';
     $('enableInput').classList.toggle('primary', !track);
@@ -77,6 +78,7 @@ export function devicePanel(audio, { modal, startMic, stopMic, pause, warn }) {
     }
   }
   audio.onOutputLost = () => {
+    if ($('checkDlg').open) check.close();
     pause();
     $('outputDevice').selectedIndex = -1;
     warn('Output disconnected. Choose a connected device in Audio.');

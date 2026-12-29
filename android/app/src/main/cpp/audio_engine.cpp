@@ -140,6 +140,7 @@ void AudioEngine::close() {
   spark_.reset();
   if (out_) { out_->close(); out_.reset(); }
   if (in_) { in_->close(); in_.reset(); }
+  clearCheck();
 }
 
 EngineStatus AudioEngine::status() {
@@ -194,7 +195,8 @@ void AudioEngine::pushCapture(int n, long long fr) {
 
 // ---------------- audio callback (real-time) ----------------
 oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* data, int32_t frames) {
-  inCallback_.fetch_add(1, std::memory_order_acq_rel);
+  inCallback_.fetch_add(1);
+  const auto replay = replayStart_.load();
   float* o = static_cast<float*>(data);
   if (in_) {
     auto res = in_->read(inBuf_.data(), std::min<int32_t>(frames * 2, 8192), 0);
@@ -256,6 +258,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
       s += toneGain_ * env * (float)(0.65 * std::sin(tonePhase_) + 0.25 * std::sin(2.0 * tonePhase_) + 0.10 * std::sin(3.0 * tonePhase_));
       ++tonePos_;
     }
+    if (replay >= 0 && f >= replay && (size_t)(f - replay) < checkSamples_.size())
+      s += checkSamples_[f - replay] * (0.65f / 32768.f);
     const float sample = disconnected_.load() ? 0.f : std::clamp(s, -1.f, 1.f);
     o[i * outChannels_] = sample;
     if (outChannels_ == 2) o[i * 2 + 1] = sample;
@@ -369,7 +373,24 @@ void AudioEngine::analysisLoop() {
     }
     const int sr = sampleRate();
     double t0 = (outputFrameOfInput(streamIdx) - (double)songStartFrame_.load()) / sr;
-    if (mode == Mode::Calibrate) {
+    if (mode == Mode::Check) {
+      // Use the same mono samples and clock mapping as scoring, before its timing offset.
+      const auto start = (long long)std::llround(t0 * sr);
+      for (int i = 0; i < (int)n; ++i) {
+        const auto index = start + i;
+        if (index < 0 || (size_t)index >= checkSamples_.size()) continue;
+        const float sample = std::clamp(buf[i], -1.f, 1.f);
+        checkSamples_[index] = (int16_t)(sample * 32767.f);
+        const auto bin = (index * 100 / sr) * 3;
+        checkLevels_[bin] += sample * sample;
+        checkLevels_[bin + 1] = std::max(checkLevels_[bin + 1], std::abs(sample));
+      }
+      if (t0 >= checkPluckAt_ && start < (long long)checkSamples_.size()) {
+        gdsp::PitchResult p; float db = -100;
+        if (tuner_->feed(buf.data(), (int)n, p, db) && p.voiced)
+          checkLevels_[(start * 100 / sr) * 3 + 2] = p.freqHz;
+      }
+    } else if (mode == Mode::Calibrate) {
       if (collector_) collector_->process(buf.data(), (int)n, t0);
     } else if (mode == Mode::Play) {
       if (!play_) continue;
@@ -426,6 +447,44 @@ void AudioEngine::setBacking(std::vector<int16_t>&& band, std::vector<int16_t>&&
   backingPreroll_[next] = (long long)std::llround(prerollSec * sampleRate());
   bandG_ = guideG_ = 0.f;
   backingBank_.store(next, std::memory_order_release);
+}
+
+bool AudioEngine::beginCheck(double pluckAt, double duration) {
+  if (!running_.load() || !tuner_ || !(pluckAt > 0 && pluckAt < duration && duration <= 10)) return false;
+  if (!clearCheck()) return false;
+  checkPluckAt_ = pluckAt;
+  checkSamples_.assign((size_t)(duration * sampleRate()), 0);
+  checkLevels_.assign((size_t)std::ceil(duration * 100) * 3, 0.f);
+  tuner_->reset();
+  return setModeSync(Mode::Check);
+}
+
+std::vector<float> AudioEngine::finishCheck() {
+  if (activeMode_.load() != (int)Mode::Check || !setModeSync(Mode::Idle)) return {};
+  activeBank_.store(-1);
+  for (size_t i = 0; i < checkLevels_.size(); i += 3)
+    checkLevels_[i] = std::sqrt(checkLevels_[i] * 100 / sampleRate());
+  return std::move(checkLevels_);
+}
+
+bool AudioEngine::replayCheck() {
+  if (!running_.load() || disconnected() || activeMode_.load() != (int)Mode::Idle || checkSamples_.empty()) return false;
+  replayStart_.store(framesWrittenA_.load() + sampleRate() / 25);
+  return true;
+}
+
+bool AudioEngine::clearCheck() {
+  replayStart_.store(-1);
+  if ((requestedMode_.load() == (int)Mode::Check || activeMode_.load() == (int)Mode::Check)
+      && !setModeSync(Mode::Idle)) return false;
+  if (checkSamples_.empty()) return true;
+  // A callback that already saw the old replay pointer must finish before we erase the clip.
+  waitCallbackIdle();
+  if (inCallback_.load() != 0) return false;
+  std::fill(checkSamples_.begin(), checkSamples_.end(), 0);
+  checkSamples_.clear();
+  checkLevels_.clear();
+  return true;
 }
 
 void AudioEngine::startTuner() {
@@ -551,6 +610,7 @@ int AudioEngine::finishPlay(Judgement* out, int max) {
 }
 
 void AudioEngine::stopAll() {
+  replayStart_.store(-1);
   activeBank_.store(-1, std::memory_order_release);
   backingPlaying_.store(false, std::memory_order_release);
   setModeSync(Mode::Idle);

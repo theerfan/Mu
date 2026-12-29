@@ -17,6 +17,11 @@ object NativeAudio {
     /** [sr, outBuf, outBurst, inputPreset, sessionId, xruns, dropped, framesWritten, tsValid, disconnected, exclOut, exclIn, outLatMs, inLatMs] */
     external fun status(out: DoubleArray)
     external fun setUserOffsetMs(ms: Float)
+    external fun beginCheck(pluckAt: Double, duration: Double): Boolean
+    /** RMS, peak and detected Hz for each 10 ms of input. PCM stays in the engine. */
+    external fun finishCheck(): FloatArray
+    external fun replayCheck(): Boolean
+    external fun clearCheck()
     external fun startTuner()
     /** out = [freqHz, confidence, levelDb, voiced]; returns false if not in tuner mode. */
     external fun tuner(out: FloatArray): Boolean
