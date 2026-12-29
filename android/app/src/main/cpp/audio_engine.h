@@ -46,7 +46,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   int onsets(double* out, int max);
   void loadSong(const ExpectedEvent* ev, int n);
   bool startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain,
-                 double muteBackingBeforeSec = -100.0);
+                 double muteBackingBeforeSec = -100.0, double muteAfterSec = -1.0);
   // Vocal mode: streams ~60 Hz VocalFrames while playing optional clicks & prerendered piano/band backing.
   bool startVocal(const double* clickT, const bool* accent, int n, double leadInSec, float clickGain,
                   double muteBackingBeforeSec = -100.0, bool withBacking = true);
@@ -86,12 +86,13 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   SpscQueue<Judgement> judgements_{1024};
   SpscQueue<VocalFrame> vocalFrames_{512};
   std::atomic<long long> framesWrittenA_{0}, inOffset_{0}, xruns_{0};
-  std::atomic<long long> songStartFrame_{0}, backingStartFrame_{0};
+  std::atomic<long long> songStartFrame_{0}, backingStartFrame_{0}, backingEndFrame_{-1};
   std::atomic<double> userOffsetSec_{0};
   std::atomic<bool> disconnected_{false}, running_{false}, tsValid_{false};
   std::atomic<int> inCallback_{0};
   // click schedule, double-buffered: UI fills the inactive bank, then publishes it
-  static constexpr int kMaxClicks = 4096;
+  int lastScheduledBank_ = -1;
+  static constexpr int kMaxClicks = 20064;  // beatTimes limit plus count-in
   std::vector<long long> clickFrame_[2]; std::vector<uint8_t> clickAccent_[2];
   std::atomic<int> clickCount_[2]; std::atomic<int> activeBank_{-1}; std::atomic<float> clickGain_{0.5f};
   std::vector<float> clickHi_, clickLo_;

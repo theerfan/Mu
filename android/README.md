@@ -26,7 +26,7 @@ old one (an APK from before this change needs one uninstall).
    * *Tap-along* (manual): mute the strings and strum on each click (4 count-in + 16). Includes your feel and the
      detector's bias, so it's what scoring uses when present. Headphones recommended.
 2. **Tuner**: play one string at a time; green = within ±5 cents.
-3. Pick a song, set the tempo (50–125 %), toggle the metronome, **Start**.
+3. Pick a song, set the tempo (40–150 %), toggle the metronome, **Start**.
 
 ## Songs
 **Online search** (home screen → *Search songs and tabs online*): searches Songsterr (band songs; pick your guitar
@@ -103,9 +103,9 @@ UI (Compose, every frame): song time from the output timestamp, polls judgements
 * `dsp/test/run_tests.sh` — DSP synthetic tests.
 
 ## Known gaps
-* Not yet run on a real phone or emulator (the box's emulator didn't boot), so the Oboe/timestamp path, effect
-  disabling, and the UI are only compile-checked. Expect device-specific fixes (input preset fallback, buffer sizes).
-* No section looping or auto slow-down yet. Text tabs carry no rhythm: timing comes from column spacing within each bar.
+* Checked app launch, a complete timed run and stepping through Wait mode with Skip on an API 36
+  emulator with host audio disabled. Real microphone input, audio routing, latency and effect disabling still need device tests.
+* Text tabs use approximate rhythm. Timing comes from column spacing within each bar.
 * With the phone speaker, the mic hears the metronome; clicks can register as extra/wrong onsets. Use headphones or
   turn the in-song metronome off. Same for tap-along calibration.
 * The highway is Compose Canvas (fine at 60 fps for these songs); a GPU renderer would be needed only for very

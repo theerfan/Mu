@@ -148,7 +148,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var autoSpeedUp by remember { mutableStateOf(false) }   // optional, OFF by default
     var songTime by remember { mutableDoubleStateOf(-10.0) }
     val judged = remember { mutableStateMapOf<Int, Judgement>() }
-    var all by remember { mutableStateOf(listOf<Judgement>()) }
+    var extraCount by remember { mutableIntStateOf(0) }
     var last by remember { mutableStateOf<Judgement?>(null) }
     var lastWallMs by remember { mutableStateOf(0L) }
     var streak by remember { mutableIntStateOf(0) }
@@ -229,7 +229,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 val pcm = if (bandMode == BandMode.RECORDING) recPcm ?: bprefs.recording(songId)?.let { AudioDecoder.decode(context, it) } else null
                 val band = if (bandMode == BandMode.SYNTH || (bandMode == BandMode.RECORDING && pcm == null)) BackingBuilder.band(base, sp) else SynthNotes.of(emptyList())
                 val guide = BackingBuilder.guide(song, sp)
-                NativeAudio.renderBacking(band.t, band.dur, band.midi, band.vel, band.voice, guide.t, guide.dur, guide.midi, guide.vel,
+                NativeAudio.renderBacking(band.t, band.dur, band.midi, band.vel, band.voice, guide.t, guide.dur, guide.midi, guide.vel, guide.voice,
                     song.endTime / sp, BACKING_PREROLL_SEC, pcm?.samples, pcm?.rate ?: 0, sp, recStart.toDouble())
                 pcm
             }
@@ -237,7 +237,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         preparing = null
         result.onSuccess { if (it != null) recPcm = it; renderedKey = key }
             .onFailure { backingError = "Backing unavailable: ${it.message}"; NativeAudio.setBackingGains(0f, 0f) }
-        return result.isSuccess || bandMode != BandMode.RECORDING
+        return result.isSuccess
     }
 
     /** Starts a run at score position [p100] (loop end or song end stops it) after [countIn] clicks. */
@@ -258,7 +258,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val t0 = (p100 / sp).coerceIn(0.0, song.endTime / sp)
             val exp = Timing.expected(song, sp)
             val from = (fromOverride ?: Timing.firstAtOrAfter(exp.times, t0 - 0.02)).coerceIn(0, exp.times.size)
-            val to = curLoop?.let { Timing.firstAtOrAfter(exp.times, it.endInclusive / sp + 0.02) }?.coerceIn(from, exp.times.size) ?: exp.times.size
+            val to = curLoop?.let { Timing.loopEndIndex(exp.times, it.endInclusive / sp).coerceAtLeast(from) } ?: exp.times.size
             val n0 = exp.counts.take(from).sum()
             val n1 = n0 + exp.counts.slice(from until to).sum()
             NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
@@ -283,7 +283,9 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             songTime = t0 - clicks.leadInSec
             // Mute backing before t0 during seek/loop count-ins so the previous bar doesn't bleed into the count-in.
             val muteBefore = if (t0 <= 0.05) -BACKING_PREROLL_SEC else t0 - 0.02
-            if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, 0.6f, muteBefore)) {
+            // The scorer gets a short tail to evaluate the final attack. Silence the next bar during it.
+            val muteAfter = curLoop?.let { it.endInclusive / sp } ?: -1.0
+            if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, 0.6f, muteBefore, muteAfter)) {
                 phase = Phase.PLAYING
                 runId++
             }
@@ -291,7 +293,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     }
 
     fun resetStats() {
-        judged.clear(); all = emptyList(); last = null; lastWallMs = 0L; streak = 0
+        judged.clear(); extraCount = 0; last = null; lastWallMs = 0L; streak = 0
         summary = null; newBest = false; struggle = 0f; waitingIndex = null; waitHint = null
     }
 
@@ -300,13 +302,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         NativeAudio.stopAll()
         waitingIndex = null; waitHint = null
         val isCleanFull = !practice && !waitMode && completed
-        val s = if (isCleanFull) summarize(all, times.size) { song.events[it].isChord }
+        val s = if (isCleanFull) summarize(judged.values.toList(), times.size) { song.events[it].isChord }.copy(extra = extraCount)
         else {
             // Practice / Wait / looped / early-stopped run: score deduplicated judged events
             val idx = judged.keys.sorted()
             val remap = idx.withIndex().associate { (k, v) -> v to k }
-            val js = idx.map { i -> judged.getValue(i).copy(index = remap.getValue(i)) } + all.filter { it.kind == Kind.EXTRA }
-            summarize(js, idx.size) { song.events[idx[it]].isChord }
+            val js = idx.map { i -> judged.getValue(i).copy(index = remap.getValue(i)) }
+            summarize(js, idx.size) { song.events[idx[it]].isChord }.copy(extra = extraCount)
         }
         finished = isCleanFull
         if (finished) newBest = progress.record(version.progressKey(songId), s)
@@ -368,7 +370,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         val loopEnd = curLoop?.let { it.endInclusive / sp }
 
         fun recordJudgement(j: Judgement) {
-            all = all + j
+            if (j.kind == Kind.EXTRA) extraCount++
             if (j.kind != Kind.EXTRA && j.index >= 0) judged[j.index] = j
             if (j.kind != Kind.MISS || last == null || j.songTime >= (last?.songTime ?: 0f)) {
                 last = j
@@ -395,6 +397,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         var nextWaitIdx = base0
         var outcome: String
         var waitResumeNextIdx: Int? = null
+        var handedToWait = false
 
         while (true) {
             withFrameNanos { }
@@ -431,6 +434,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         continue
                     }
 
+                    handedToWait = true
                     waitingIndex = idx
                     waitHint = waitPrompt(targetEvent)
                     skipRequested = false
@@ -497,7 +501,9 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             break
         }
 
-        if (outcome != "wait_resume") {
+        // The timed scorer still considers the Wait target outstanding. Its finish() would
+        // overwrite the final successful match with a Miss at the end of a song or loop.
+        if (!handedToWait) {
             val fin = FloatArray(4096 * Judgement.FLOATS)
             val stoppedAt = songTime
             apply(Judgement.unpack(fin, NativeAudio.finishPlay(fin)), if (outcome == "end" || outcome == "loop") Double.MAX_VALUE else stoppedAt)
@@ -517,11 +523,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     finishRun(completed = false)
                 } else {
                     practice = true
+                    // In Wait mode base0 advances after every match. Score and reset the whole loop.
+                    val loopFirst = Timing.firstAtOrAfter(tt, activeLoop.start / sp - 0.02).coerceAtMost(endIdx)
                     var nextSpeed = speed
                     // Optional Auto Speed-Up: only when user explicitly toggled it ON, and only on clean loops (>= 85%).
-                    if (autoSpeedUp && speed < 0.995f && endIdx > base0) {
-                        val count = endIdx - base0
-                        val hits = (base0 until endIdx).count { judged[it]?.kind == Kind.HIT }
+                    if (autoSpeedUp && speed < 0.995f && endIdx > loopFirst) {
+                        val count = endIdx - loopFirst
+                        val hits = (loopFirst until endIdx).count { judged[it]?.kind == Kind.HIT }
                         val acc = hits.toFloat() / count
                         if (acc >= 0.85f) {
                             nextSpeed = (((speed + 0.05f) * 20f).roundToInt() / 20f).coerceAtMost(1f)
@@ -529,7 +537,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         }
                     }
                     // Clear judged status inside the loop range so notes light up fresh on the next pass
-                    for (idx in base0 until endIdx) judged.remove(idx)
+                    for (idx in loopFirst until endIdx) judged.remove(idx)
                     playFrom(activeLoop.start, countIn = maxOf(2, barEvery / 2), useSpeed = nextSpeed)
                 }
             }
@@ -566,7 +574,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 calibrated = calibrated, routeLabel = route.label,
                 onBack = onBack, onCalibrate = onCalibrate,
                 onStart = {
-                    resetStats(); practice = false; loop = null; pos = 0.0
+                    resetStats(); practice = waitMode; loop = null; pos = 0.0
                     playFrom(0.0)
                 },
                 preparing = preparing,

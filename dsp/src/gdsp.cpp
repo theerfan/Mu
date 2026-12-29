@@ -131,6 +131,10 @@ bool OnsetDetector::processHop(const float* in, long long& onsetSample) {
     float d = cur[k] - r; if (d > 0) flux += d;
   }
   flux /= B;
+  // The additive threshold was tuned at 44.1 kHz. At 22.05 kHz the same 5 kHz
+  // band occupies twice the fraction of the FFT, doubling noise flux. Scale
+  // that fraction back to the reference, leaving full-band and 44.1/48 kHz unchanged.
+  if (sr_ < 44100) flux *= std::min(1.0, std::max((double)sr_, 2.0 * fluxMaxHz) / 44100.0);
   const int H = (int)fluxHist_.size();
   fluxHist_[frame_ % H] = (float)flux;
   double e = 0; for (int i = N_ - hop_; i < N_; ++i) e += buf_[i] * buf_[i];

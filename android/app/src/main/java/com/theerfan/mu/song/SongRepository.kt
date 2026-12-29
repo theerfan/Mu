@@ -59,9 +59,17 @@ class SongRepository(private val context: Context) {
     }
 
     fun importUri(uri: Uri): SongEntry {
-        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            ?: throw SongFormatException("Could not read $uri")
-        if (text.length > 20_000_000) throw SongFormatException("File too large")
+        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+            val chunk = CharArray(8192)
+            buildString {
+                while (true) {
+                    val n = reader.read(chunk)
+                    if (n < 0) break
+                    if (length + n > 20_000_000) throw SongFormatException("File too large")
+                    append(chunk, 0, n)
+                }
+            }
+        } ?: throw SongFormatException("Could not read $uri")
         return importAny(text)
     }
 

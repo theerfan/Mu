@@ -37,6 +37,7 @@ object AsciiTab {
         val lines = text.replace("\t", "    ").lines()
         val bpm = Regex("(\\d{2,3})\\s*bpm", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDouble()
             ?: Regex("tempo\\s*[:=]?\\s*(\\d{2,3})", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDouble() ?: 80.0
+        if (bpm <= 0) throw SongFormatException("Tempo must be positive")
         val sig = Regex("time(?:\\s*signature)?\\s*[:=]?\\s*(\\d{1,2})\\s*/\\s*(\\d{1,2})", RegexOption.IGNORE_CASE).find(text)
         val num = sig?.groupValues?.get(1)?.toInt()?.coerceIn(1, 16) ?: 4
         val den = sig?.groupValues?.get(2)?.toInt()?.takeIf { it in listOf(2, 4, 8, 16) } ?: 4

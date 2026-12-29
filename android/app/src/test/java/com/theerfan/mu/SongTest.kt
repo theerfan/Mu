@@ -39,6 +39,20 @@ class SongTest {
         }
     }
 
+    @Test fun rejectsUnplayableTiming() {
+        val note = """{"string":1,"fret":0,"midi":64}"""
+        for (value in listOf(""""timeSig":[{"num":0}]""", """"tempoMap":[{"beat":0,"bpm":0}]""",
+            """"sections":[{"name":"A","start":2,"end":1}]""", """"duration":-1""")) {
+            try { SongParser.parse("""{$value,"events":[{"t":0,"notes":[$note]}]}"""); fail(value) }
+            catch (_: SongFormatException) {}
+        }
+    }
+
+    @Test fun loopExcludesNextSectionAttack() {
+        val times = doubleArrayOf(0.0, 0.99, 1.0, 1.25)
+        assertEquals(2, Timing.loopEndIndex(times, 1.0))
+    }
+
     @Test fun minimalSongUsesDefaults() {
         val s = SongParser.parse("""{"events":[{"t":1.0,"notes":[{"string":6,"fret":0,"midi":40}]}], "unknownField": 3}""")
         assertEquals(listOf(40, 45, 50, 55, 59, 64), s.tuning)

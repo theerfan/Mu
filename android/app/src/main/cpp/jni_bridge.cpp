@@ -2,6 +2,7 @@
 // audio callback). One engine per process.
 #include <jni.h>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -117,7 +118,7 @@ FN(void, loadSong)(JNIEnv* env, jobject, jdoubleArray times, jintArray counts, j
   eng().loadSong(ev.data(), n);
 }
 
-FN(jboolean, startPlay)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray accents, jdouble leadIn, jfloat gain, jdouble muteBackingBeforeSec) {
+FN(jboolean, startPlay)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray accents, jdouble leadIn, jfloat gain, jdouble muteBackingBeforeSec, jdouble muteAfterSec) {
   std::lock_guard<std::mutex> l(gMutex);
   const jsize n = std::min(env->GetArrayLength(times), env->GetArrayLength(accents));
   std::vector<double> t(n); std::vector<jboolean> a(n); std::unique_ptr<bool[]> ab(new bool[n > 0 ? n : 1]);
@@ -126,7 +127,7 @@ FN(jboolean, startPlay)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray 
     env->GetBooleanArrayRegion(accents, 0, n, a.data());
     for (jsize i = 0; i < n; ++i) ab[i] = a[i];
   }
-  return eng().startPlay(t.data(), ab.get(), n, leadIn, gain, muteBackingBeforeSec);
+  return eng().startPlay(t.data(), ab.get(), n, leadIn, gain, muteBackingBeforeSec, muteAfterSec);
 }
 
 FN(jboolean, startVocal)(JNIEnv* env, jobject, jdoubleArray times, jbooleanArray accents, jdouble leadIn, jfloat gain,
@@ -186,10 +187,15 @@ FN(jint, finishPlay)(JNIEnv* env, jobject, jfloatArray out) {
 // guide (your part on a plucked string) and hands both to the engine. Does all heavy work WITHOUT holding gMutex
 // so UI commands (pause/stop/close) never block.
 FN(void, renderBacking)(JNIEnv* env, jobject, jdoubleArray bT, jdoubleArray bDur, jintArray bMidi, jfloatArray bVel, jintArray bVoice,
-                        jdoubleArray gT, jdoubleArray gDur, jintArray gMidi, jfloatArray gVel, jdouble lengthSec, jdouble prerollSec,
+                        jdoubleArray gT, jdoubleArray gDur, jintArray gMidi, jfloatArray gVel, jintArray gVoice, jdouble lengthSec, jdouble prerollSec,
                         jshortArray pcm, jint pcmRate, jdouble speed, jdouble recStartSec) {
   const int sr = eng().sampleRate();
   if (sr <= 0) return;
+  // The renderer allocates full-length PCM tracks. Avoid an unbounded allocation on corrupt input.
+  if (!std::isfinite(lengthSec) || lengthSec < 0 || (lengthSec + prerollSec + 2.0) * sr > 96000000.0) {
+    env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Track too long to render at this speed");
+    return;
+  }
   const long long len = std::max<long long>(sr, (long long)((lengthSec + prerollSec + 2.0) * sr));
   auto notes = [&](jdoubleArray t, jdoubleArray d, jintArray m, jfloatArray v, jintArray voice, mu::Voice def) {
     const jsize n = t ? env->GetArrayLength(t) : 0;
@@ -209,7 +215,7 @@ FN(void, renderBacking)(JNIEnv* env, jobject, jdoubleArray bT, jdoubleArray bDur
     if (n > 0) { pcmCopy.resize(n); env->GetShortArrayRegion(pcm, 0, n, pcmCopy.data()); }
   }
   auto bn = pcm ? std::vector<mu::SynthNote>{} : notes(bT, bDur, bMidi, bVel, bVoice, mu::Voice::Pluck);
-  auto gn = notes(gT, gDur, gMidi, gVel, nullptr, mu::Voice::Pluck);
+  auto gn = notes(gT, gDur, gMidi, gVel, gVoice, mu::Voice::Pluck);
 
   std::vector<int16_t> band, guide;
   if (!pcmCopy.empty() && pcmRate > 0 && speed > 0.05) {

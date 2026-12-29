@@ -25,7 +25,8 @@ object NativeAudio {
     /** [ok, offsetMs, spreadMs, used, total] */
     external fun robustOffset(detected: DoubleArray, refs: DoubleArray, maxDistSec: Double): FloatArray
     external fun loadSong(times: DoubleArray, counts: IntArray, midis: IntArray)
-    external fun startPlay(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double = -100.0): Boolean
+    external fun startPlay(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double = -100.0,
+                           muteAfterSec: Double = -1.0): Boolean
     /** Singing mode: streams ~60 Hz VocalFrames while playing optional clicks & prerendered piano/band backing. */
     external fun startVocal(clickTimes: DoubleArray, accents: BooleanArray, leadInSec: Double, gain: Float, muteBackingBeforeSec: Double, withBacking: Boolean): Boolean
     /** Fills out with up to out.size/6 VocalFrames [songTime, freqHz, midi, confidence, rmsDb, voiced]. */
@@ -42,7 +43,7 @@ object NativeAudio {
      */
     external fun renderBacking(
         bandT: DoubleArray, bandDur: DoubleArray, bandMidi: IntArray, bandVel: FloatArray, bandVoice: IntArray,
-        guideT: DoubleArray, guideDur: DoubleArray, guideMidi: IntArray, guideVel: FloatArray,
+        guideT: DoubleArray, guideDur: DoubleArray, guideMidi: IntArray, guideVel: FloatArray, guideVoice: IntArray,
         lengthSec: Double, prerollSec: Double, pcm: ShortArray?, pcmRate: Int, speed: Double, recStartSec: Double,
     )
     /** Backing volumes 0..1 (band, guide); glides smoothly. */

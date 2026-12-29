@@ -43,7 +43,7 @@ struct Windows { float perfect = 0.040f, good = 0.080f, ok = 0.130f; };
 class PlayAnalyzer {
  public:
   PlayAnalyzer(int sampleRate, int maxEvents = 8192);
-  // Not real-time: copies the expected events (sorted by t) into preallocated storage. Call while stopped.
+  // Not real-time: copies and sorts the events, growing storage if necessary. Call while stopped.
   void setSong(const ExpectedEvent* ev, int n);
   void reset();  // restart from the beginning (keeps the song)
   // Feed n mic samples whose first sample was *played* at song time t0 (latency-corrected). Judgements are

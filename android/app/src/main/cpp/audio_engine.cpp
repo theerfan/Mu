@@ -76,6 +76,9 @@ bool AudioEngine::start() {
   inOffset_.store(in_->getFramesRead(), std::memory_order_release);
   tsValid_.store(false); activeBank_.store(-1); clickBank_ = -1; backingPlaying_.store(false);
   bandG_ = 0.f; guideG_ = 0.f;
+  // Reopening at a new sample rate may have reallocated the click waveforms.
+  clickWave_ = nullptr; clickLen_ = clickPos_ = 0;
+  toneTotal_ = tonePos_ = 0; toneSeenSeq_ = toneSeq_.load();
   requestedMode_.store(0); activeMode_.store(0);
   ring_.clear();
   running_.store(true);
@@ -155,7 +158,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
   const long long nBand = backing ? (long long)band_[bBank].size() : 0;
   const long long nGuide = backing ? (long long)guide_[bBank].size() : 0;
 
-  const float* bPtrDummy = nullptr; (void)bPtrDummy;
+  const long long bEnd = backingEndFrame_.load(std::memory_order_relaxed);
   const unsigned tSeq = toneSeq_.load(std::memory_order_acquire);
   if (tSeq != toneSeenSeq_) {
     toneSeenSeq_ = tSeq;
@@ -178,7 +181,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
     }
     float s = 0.f;
     if (clickWave_ && clickPos_ < clickLen_) s = clickWave_[clickPos_++] * clickAmp_;
-    if (backing && f >= bStart) {
+    if (backing && f >= bStart && (bEnd < 0 || f < bEnd)) {
       bandG_ += 0.0005f * (bT - bandG_); guideG_ += 0.0005f * (gT - guideG_);   // ~40 ms glide, no zipper noise
       const long long k = f - bOrigin;
       if (k >= 0 && k < nBand) s += bPtr[k] * (bandG_ / 32768.f);
@@ -287,7 +290,8 @@ void AudioEngine::analysisLoop() {
       continue;
     }
     if (mode == Mode::Wait) {
-      if (!waiter_) continue;
+      // Latch a match until the UI consumes it and starts the next target.
+      if (!waiter_ || wMatched_.load(std::memory_order_relaxed)) continue;
       WaitStatus ws;
       if (waiter_->feed(buf.data(), (int)n, ws)) {
         wMatched_.store(ws.matched, std::memory_order_relaxed);
@@ -332,10 +336,11 @@ bool AudioEngine::setModeSync(Mode m) {
 
 // ---------------- UI commands ----------------
 void AudioEngine::scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain) {
-  const int cur = activeBank_.load(std::memory_order_acquire);
-  const int bank = cur == 0 ? 1 : 0;
-  // Ensure any callback still reading `bank` (if we switched rapidly) has finished before we overwrite it.
-  if (cur != -1) waitCallbackIdle();
+  // A quick stop/restart can happen between callbacks. Keep alternating even when
+  // activeBank_ was cleared so the callback resets its cursor on the new schedule.
+  const int bank = lastScheduledBank_ == 0 ? 1 : 0;
+  waitCallbackIdle();
+  lastScheduledBank_ = bank;
   const int sr = sampleRate();
   n = std::min(n, kMaxClicks);
   for (int i = 0; i < n; ++i) {
@@ -425,7 +430,7 @@ void AudioEngine::loadSong(const ExpectedEvent* ev, int n) {
 }
 
 bool AudioEngine::startPlay(const double* clickT, const bool* accent, int n, double leadInSec, float gain,
-                            double muteBackingBeforeSec) {
+                            double muteBackingBeforeSec, double muteAfterSec) {
   if (!running_.load() || !play_) return false;
   setModeSync(Mode::Idle);
   play_->reset();
@@ -434,6 +439,10 @@ bool AudioEngine::startPlay(const double* clickT, const bool* accent, int n, dou
   const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
   songStartFrame_.store(start);
   backingStartFrame_.store(start + (long long)std::llround(muteBackingBeforeSec * sr));
+  if (muteAfterSec >= 0.0) {
+    while (n > 0 && clickT[n - 1] >= muteAfterSec - 1e-6) --n;
+    backingEndFrame_.store(start + (long long)std::llround(muteAfterSec * sr));
+  } else backingEndFrame_.store(-1);
   scheduleClicks(clickT, accent, n, start, gain);
   backingPlaying_.store(true, std::memory_order_release);
   return setModeSync(Mode::Play);
@@ -449,6 +458,7 @@ bool AudioEngine::startVocal(const double* clickT, const bool* accent, int n, do
   const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
   songStartFrame_.store(start);
   backingStartFrame_.store(start + (long long)std::llround(muteBackingBeforeSec * sr));
+  backingEndFrame_.store(-1);
   if (n > 0) scheduleClicks(clickT, accent, n, start, gain);
   else activeBank_.store(-1, std::memory_order_release);
   backingPlaying_.store(withBacking, std::memory_order_release);

@@ -281,7 +281,31 @@ static void testVocalTracker() {
 }
 
 int main() {
+  {
+    mu::PlayAnalyzer scorer(44100, 1);
+    mu::ExpectedEvent notes[] = {ev(0.0, {40}), ev(1.0, {45})};
+    mu::Judgement out[2];
+    scorer.setSong(notes, 2);
+    CHECK(scorer.finish(out, 2) == 2 && out[1].index == 1, "charts larger than initial capacity score through the end");
+  }
   testSpsc(); testCalib(); testTuner(); testSynth(); testStretch(); testWaitDetector(); testPlay(48000); testPlay(44100); testVocalTracker();
+  {
+    // Re-plucking even the same pitch softly should trigger a new onset.
+    for (int sr : {22050, 44100, 48000}) {
+      std::vector<float> x;
+      pluck(x, sr, .25, 45, .55, 1.4);
+      pluck(x, sr, 1.0, 45, .18, 1.0);
+      noise(x, -55);
+      mu::OnsetCollector collector(sr);
+      collector.process(x.data(), (int)x.size(), 0);
+      bool first = false, second = false;
+      for (int i = 0; i < collector.count(); ++i) {
+        first |= std::fabs(collector.onsets()[i] - .25) < .04;
+        second |= std::fabs(collector.onsets()[i] - 1.) < .04;
+      }
+      CHECK(first && second, "quiet repeat after a louder pluck @%d", sr);
+    }
+  }
   std::printf("== %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

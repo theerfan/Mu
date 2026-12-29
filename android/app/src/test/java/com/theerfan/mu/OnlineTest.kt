@@ -30,6 +30,10 @@ class OnlineTest {
         D|--0--------|--7b9------|
     """.trimIndent()
 
+    @Test fun malformedSharedSongIdDoesNotCrash() {
+        assertNull(SharedLinks.find("https://songsterr.com/a/title-s999999999999999999999"))
+    }
+
     @Test fun asciiTabTimingTuningAndTechniques() {
         val s = AsciiTab.parse(tab, "Some Riff")
         assertEquals(listOf(38, 45, 50, 55, 59, 64), s.tuning)
@@ -53,7 +57,7 @@ class OnlineTest {
             {"tuning":[64,59,55,50,45,40],"capo":0,"automations":{"tempo":[{"measure":0,"position":0,"bpm":120}]},
              "measures":[
                {"signature":[4,4],"marker":{"text":"Verse"},"voices":[{"beats":[
-                  {"duration":[1,4],"chord":{"text":"Em"},"notes":[{"string":5,"fret":0},{"string":4,"fret":2},{"string":3,"fret":2}]},
+                  {"duration":[1,4],"graceNote":false,"chord":{"text":"Em"},"notes":[{"string":5,"fret":0},{"string":4,"fret":2},{"string":3,"fret":2}]},
                   {"duration":[1,4],"notes":[{"string":3,"fret":2,"hp":true}]},
                   {"duration":[1,4],"notes":[{"string":3,"fret":4}]},
                   {"duration":[1,4],"notes":[{"string":3,"fret":4,"tie":true}]}]}]},

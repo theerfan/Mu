@@ -85,6 +85,9 @@ object Timing {
         return lo
     }
 
+    // A section ends at the next section's downbeat. That attack belongs to the next section.
+    fun loopEndIndex(times: DoubleArray, end: Double): Int = firstAtOrAfter(times, end - 1e-6)
+
     fun barIndex(beat: Double, num: Int): Int = floor(beat / num).toInt()
     fun barsFor(sec: Double, bpm: Double, num: Int): Int = ceil(sec * bpm / 60.0 / num).toInt()
 }

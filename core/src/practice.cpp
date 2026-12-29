@@ -46,8 +46,14 @@ PlayAnalyzer::PlayAnalyzer(int sr, int maxEvents)
 }
 
 void PlayAnalyzer::setSong(const ExpectedEvent* ev, int n) {
-  nEv_ = std::min(n, maxEvents_);
-  std::copy(ev, ev + nEv_, ev_.begin());
+  // setSong runs while stopped. Grow here so long charts don't silently lose their last events.
+  nEv_ = std::max(0, n);
+  if (nEv_ > maxEvents_) {
+    maxEvents_ = nEv_;
+    ev_.resize(nEv_);
+    matched_.resize(nEv_);
+  }
+  if (nEv_) std::copy_n(ev, nEv_, ev_.begin());
   std::stable_sort(ev_.begin(), ev_.begin() + nEv_, [](const ExpectedEvent& a, const ExpectedEvent& b) { return a.t < b.t; });
   reset();
 }

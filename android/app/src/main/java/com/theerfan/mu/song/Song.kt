@@ -104,14 +104,22 @@ object SongParser {
         }
         if (song.schema != 1) throw SongFormatException("Unsupported schema ${song.schema} (expected 1)")
         if (song.events.isEmpty()) throw SongFormatException("Song has no events")
-        if (song.tempoMap.isEmpty() || song.tempoMap.any { it.bpm <= 0 }) throw SongFormatException("Bad tempo map")
+        if (song.tuning.isEmpty() || song.tuning.any { it !in 0..127 }) throw SongFormatException("Bad tuning")
+        if (song.tempoMap.isEmpty() || song.tempoMap.any { !it.bpm.isFinite() || it.bpm <= 0 || !it.beat.isFinite() || it.beat < 0 })
+            throw SongFormatException("Bad tempo map")
+        if (song.timeSig.any { it.num !in 1..64 || it.den !in 1..64 || it.bar < 0 })
+            throw SongFormatException("Bad time signature")
+        if (song.duration?.let { !it.isFinite() || it < 0 } == true || song.sections.any { !it.start.isFinite() || !it.end.isFinite() || it.start < 0 || it.end < it.start })
+            throw SongFormatException("Bad duration or section")
         song.events.forEachIndexed { i, e ->
+            if (!e.t.isFinite() || !e.dur.isFinite() || e.t < 0 || e.dur < 0 || !(e.t + e.dur).isFinite())
+                throw SongFormatException("Event $i has invalid timing")
             if (e.notes.isEmpty()) throw SongFormatException("Event $i has no notes")
             e.notes.forEach { n ->
                 if (n.string !in 1..song.stringCount) throw SongFormatException("Event $i: string ${n.string} outside 1..${song.stringCount}")
                 if (n.midi !in 20..110) throw SongFormatException("Event $i: MIDI ${n.midi} out of range")
             }
         }
-        return song.copy(events = song.events.sortedBy { it.t })
+        return song.copy(events = song.events.sortedBy { it.t }, tempoMap = song.tempoMap.sortedBy { it.beat })
     }
 }

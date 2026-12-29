@@ -144,6 +144,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
     var octaveFlexible by remember { mutableStateOf(vprefs.octaveFlexible()) }
     var waitMode by remember { mutableStateOf(false) }
     var preparing by remember { mutableStateOf<String?>(null) }
+    var resumeWaitIndex by remember { mutableStateOf<Int?>(null) }
 
     var songTime by remember { mutableDoubleStateOf(-3.0) }
     var pos by remember { mutableDoubleStateOf(0.0) }
@@ -170,7 +171,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 val guide = exercise.guideSynth(sp)
                 NativeAudio.renderBacking(
                     band.t, band.dur, band.midi, band.vel, band.voice,
-                    guide.t, guide.dur, guide.midi, guide.vel,
+                    guide.t, guide.dur, guide.midi, guide.vel, guide.voice,
                     exercise.endTime / sp, VOCAL_PREROLL_SEC,
                     null, 0, sp, 0.0,
                 )
@@ -188,7 +189,11 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 phase = if (phase == SingPhase.SINGING) SingPhase.PAUSED else phase
                 return@launch
             }
-            if (!ensureAudio(useSpeed)) return@launch
+            if (!ensureAudio(useSpeed)) {
+                android.widget.Toast.makeText(context, "Could not prepare audio at this speed", android.widget.Toast.LENGTH_LONG).show()
+                if (phase == SingPhase.SINGING) phase = SingPhase.PAUSED
+                return@launch
+            }
             speed = useSpeed
             val sp = useSpeed.toDouble()
             val t0 = (p100 / sp).coerceIn(0.0, exercise.endTime / sp)
@@ -248,7 +253,8 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         val end = exercise.endTime / sp + 0.8
         val pollBuf = FloatArray(64 * VocalFrame.FLOATS)
         var frameTick = 0
-        var nextWaitIdx = exercise.notes.indexOfFirst { !it.listenOnly && it.t / sp >= runStart - 0.05 }
+        var nextWaitIdx = resumeWaitIndex ?: exercise.notes.indexOfFirst { !it.listenOnly && it.t / sp >= runStart - 0.05 }
+        resumeWaitIndex = null
         if (nextWaitIdx < 0) nextWaitIdx = exercise.notes.size
 
         var outcome: String
@@ -300,6 +306,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                                     for (wf in wBatch) {
                                         val pinned = wf.copy(songTime = targetT.toFloat())
                                         recordedFrames.add(pinned)
+                                        if (recordedFrames.size > 20_000) recordedFrames.subList(0, 256).clear()
                                         if (wf.voiced && abs(VocalCoach.signedCentsError(wf.midi, target.midi, octaveFlexible)) <= VocalCoach.IN_TUNE_CENTS) {
                                             holdFrames++
                                             if (holdFrames >= 12) { waitOutcome = "resume"; break } // ~200 ms steady hold
@@ -316,6 +323,8 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                             if (nextWaitIdx >= exercise.notes.size) { outcome = "end"; break }
                             // Smoothly resume scrolling from just past this note
                             val resumeP100 = (target.t + minOf(target.dur * 0.5, 0.3)).coerceAtMost(exercise.endTime)
+                            // A short note can still be inside the 50 ms seek tolerance. Never wait for it twice.
+                            resumeWaitIndex = nextWaitIdx
                             startFrom(resumeP100, countInBeats = 0)
                             return@LaunchedEffect
                         }

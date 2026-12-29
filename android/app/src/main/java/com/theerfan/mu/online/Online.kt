@@ -164,7 +164,7 @@ object SongsterrConverter {
                 val dNum = d?.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: 1.0
                 val dDen = d?.getOrNull(1)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: 4.0
                 val durQ = if (d != null && d.size == 2) 4.0 * dNum / dDen else 1.0
-                val isGrace = bo.str("graceNote") != null || bo.bool("graceNote")
+                val isGrace = bo.str("graceNote")?.let { it.isNotBlank() && it != "false" } == true
                 val noteDurQ = if (isGrace) minOf(durQ, 0.125) else durQ
                 // Grace notes sit just ahead of the beat without advancing the measure cursor (avoiding measure desync
                 // and avoiding colliding with the main beat's notes on the same string).
@@ -326,7 +326,7 @@ object SharedLinks {
     sealed class Link { data class Songsterr(val songId: Int, val track: Int?) : Link(); data class Classtab(val file: String) : Link() }
 
     fun find(text: String): Link? {
-        songsterr.find(text)?.let { return Link.Songsterr(it.groupValues[1].toInt(), it.groupValues[2].toIntOrNull()) }
+        songsterr.find(text)?.let { return Link.Songsterr(it.groupValues[1].toIntOrNull() ?: return null, it.groupValues[2].toIntOrNull()) }
         classtab.find(text)?.let { return Link.Classtab(it.groupValues[1]) }
         return null
     }

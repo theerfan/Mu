@@ -5,24 +5,18 @@ cd "$(dirname "$0")/.."
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null && cmake --build build -j >/dev/null || exit 1
 mkdir -p test/wavs && ./build/gen_test_wavs test/wavs >/dev/null
 CLI=./build/gtcli; pass=0; fail=0
-xfail=0; XF=0  # XF=1 while running checks that are known to fail with the GuitarSet-tuned defaults
 check() { # desc, condition-result
   if [ "$2" = 1 ]; then echo "PASS  $1"; pass=$((pass+1));
-  elif [ "$XF" = 1 ]; then echo "XFAIL $1"; xfail=$((xfail+1));
   else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 for sr in 44100 48000 22050; do for n in E2 A2 G3 E4; do
-  # 22.05 kHz: the GuitarSet-tuned (more sensitive) onset detector fires once more in the decaying tail of
-  # some synthetic notes; 44.1/48 kHz are the target rates.
-  [ $sr = 22050 ] && XF=1 || XF=0
   out=$($CLI test/wavs/single_${n}_${sr}.wav)
   line=$(echo "$out" | grep '^onset' )
-  cnt=$(echo "$line" | wc -l); note=$(echo "$line" | sed -n 's/.*note=\([A-G#0-9]*\).*/\1/p' | head -1)
+  cnt=$(echo "$line" | grep -c "^onset"); note=$(echo "$line" | sed -n 's/.*note=\([A-G#0-9]*\).*/\1/p' | head -1)
   cents=$(echo "$line" | sed -n 's/.*cents= *\([-+0-9.]*\).*/\1/p' | head -1)
   t=$(echo "$line" | sed -n 's/onset t= *\([0-9.]*\)s.*/\1/p' | head -1)
   ok=$(awk -v c="$cents" -v t="$t" -v k="$cnt" -v a="$note" -v b="$n" 'BEGIN{print (a==b && c<5 && c>-5 && k==1 && t>0.23 && t<0.27)?1:0}')
   check "single $n @${sr}Hz -> $note ${cents}c onset ${t}s (truth 0.250s, onsets=$cnt)" $ok
 done; done
-XF=0
 seq=$($CLI test/wavs/sequence_E2_A2_G3_E4.wav | grep '^onset')
 notes=$(echo "$seq" | sed -n 's/.*note=\([A-G#0-9]*\).*/\1/p' | tr '\n' ' ')
 check "sequence E2 A2 G3 E4 (truth onsets .3 1.1 1.9 2.7) -> $notes" $([ "$notes" = "E2 A2 G3 E4 " ] && echo 1 || echo 0)
@@ -58,4 +52,4 @@ for t in "C_Am Am C" "Am_C C Am" "G_Em Em G" "Em_G G Em" "C_G G C"; do set -- $t
   chk test/wavs/trans_$1.wav ${!2} "$2 after ${1%%_*} (prev ringing) vs $2" match 2
   chk test/wavs/trans_$1.wav ${!3} "$2 after ${1%%_*} (prev ringing) vs $3" nomatch 2
 done
-echo "== $pass passed, $fail failed, $xfail known failures (XFAIL)"; [ $fail = 0 ]
+echo "== $pass passed, $fail failed"; [ $fail = 0 ]
