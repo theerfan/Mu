@@ -43,6 +43,10 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Only prompt following a tap. The audio function can arrive well after MIDI.
     var connectPending by remember { mutableStateOf(false) }
+    fun connect() {
+        devices.useDirect(true)
+        connectPending = !devices.status.allowed
+    }
     LaunchedEffect(connectPending, usb.spark, hasMic) {
         if (hasMic && connectPending && usb.spark != null) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -59,7 +63,9 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
     MuScreen {
         CompositionLocalProvider(LocalOpenAudio provides null) {
             MuTopBar("Audio & display", onBack) {
-                TextButton(onClick = devices::retry) { Text("Retry", color = MuColors.cyan) }
+                TextButton(onClick = {
+                    if (devices.direct && !usb.allowed && hasMic) connect() else devices.retry()
+                }) { Text("Retry", color = MuColors.cyan) }
             }
         }
         val display = @Composable {
@@ -79,9 +85,27 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                 MuCard(Modifier.fillMaxWidth(), padding = 14.dp, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (devices.direct) {
                         Text("SPARK GO · DIRECT USB", style = OverlineStyle.copy(color = MuColors.cyan))
-                        if (ready) Text("Guitar in · headphones out", color = MuColors.primary)
-                        if (usb.spark == null && usb.host && !usb.scanFailed)
-                            Text("Waiting for Spark GO audio…", color = MuColors.text)
+                        when {
+                            usb.waitingForCable && ports.hasUsb ->
+                                Text("Android has USB audio ports, but the GO isn’t visible for direct access.", color = MuColors.text)
+                            usb.waitingForCable -> {
+                                Text("No USB devices visible", color = MuColors.text, fontWeight = FontWeight.Bold)
+                                Text("Unlock your phone, turn on the GO and reconnect the USB data cable. Keep this screen open.",
+                                    color = MuColors.textDim)
+                            }
+                            usb.spark == null -> Text(usb.missing, color = MuColors.text)
+                            !usb.allowed -> Text("Spark GO found · USB access needed", color = MuColors.text)
+                            ready -> Text("Guitar in · headphones out", color = MuColors.primary)
+                        }
+                        if (!ready && (usb.host || usb.spark != null)) {
+                            if (connectPending && usb.spark == null && !usb.scanFailed) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth(), color = MuColors.cyan)
+                                Text("Checking for Spark GO audio…", color = MuColors.cyan)
+                            } else {
+                                ChunkyButton(if (usb.spark != null && !usb.allowed) "Allow USB access" else "Reconnect Spark GO",
+                                    ::connect, Modifier.fillMaxWidth(), height = 48.dp)
+                            }
+                        }
                         TextButton(onClick = { connectPending = false; devices.useDirect(false) }) {
                             Text("Return to Android audio", color = MuColors.cyan)
                         }
@@ -93,7 +117,10 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                             devices.select(devices.input, it)
                         }
                     }
-                    (devices.permissionError ?: error)?.let { Banner(it, MuColors.wrong) }
+                    val issue = devices.permissionError ?: error?.takeUnless {
+                        devices.direct && (usb.spark == null || !usb.allowed)
+                    }
+                    issue?.let { Banner(it, MuColors.wrong) }
                     if (ready) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ChunkyButton("Sound check", { check = true }, Modifier.weight(1f), height = 48.dp)
@@ -111,27 +138,35 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                         Text("USB AUDIO", style = OverlineStyle.copy(color = MuColors.cyan))
                         val inputs = ports.inputs.count { it.usb }
                         val outputs = ports.outputs.count { it.usb }
-                        Text("Android USB · $inputs in · $outputs out", color = MuColors.text, fontWeight = FontWeight.Bold)
+                        Text("USB devices · ${if (usb.scanFailed) "scan failed" else usb.devices.size.toString()}",
+                            color = MuColors.text, fontWeight = FontWeight.Bold)
+                        Text("Android audio · $inputs USB in · $outputs USB out", color = MuColors.textDim, fontSize = 14.sp)
                         if (usb.devices.isNotEmpty()) Text(usb.summary, color = MuColors.cyan, fontSize = 13.sp)
                         val hint = when {
+                            devices.direct && !ready && inputs == 1 && outputs == 1 ->
+                                "If both ports belong to the GO, try Android’s USB audio path below."
+                            devices.direct && usb.waitingForCable && !ports.hasUsb ->
+                                "Still empty? Disconnect Bluetooth audio and restart the GO. Try the same cable with a computer to check the USB connection."
+                            devices.direct && usb.spark == null -> null
                             devices.direct && ready -> "Plug headphones into the GO. Pick one string and watch the meter."
-                            usb.spark != null && usb.allowed -> "Mu has USB access. Plug headphones into the GO and test the output."
+                            devices.direct && usb.allowed -> "USB access granted. If audio won’t start, close other audio apps and tap Reconnect Spark GO."
+                            usb.spark != null && usb.allowed -> "Mu has USB access. Connect Spark GO to use it for guitar and headphones."
                             usb.spark != null -> "Direct USB uses the GO for both guitar and headphones. Allow access when Android asks."
                             usb.hasGo || devices.direct || !ports.hasUsb -> usb.missing
                             inputs == 0 -> "Android sees playback only. Recording needs a separate input."
                             outputs == 0 -> "Android sees recording only. Select an output to hear Mu."
                             else -> "Select both amp ports. Test output with headphones and pick one string."
                         }
-                        if (hint != error) Text(hint, color = MuColors.textDim, fontSize = 14.sp)
-                        if (!devices.direct || (usb.spark != null && !usb.allowed)) {
-                            ChunkyButton(if (devices.direct) "Allow USB access" else "Connect Spark GO", {
-                                devices.useDirect(true)
-                                connectPending = true
-                            }, Modifier.fillMaxWidth(), height = 48.dp)
+                        if (hint != null && hint != error) Text(hint, color = MuColors.textDim, fontSize = 14.sp)
+                        if (!devices.direct) {
+                            ChunkyButton("Connect Spark GO", ::connect, Modifier.fillMaxWidth(), height = 48.dp)
                         }
-                        if (!devices.direct && inputs == 1 && outputs == 1) {
-                            TextButton(onClick = { devices.select(Ports.USB, Ports.USB) }) {
-                                Text("Use USB only", color = MuColors.primary)
+                        if ((!devices.direct || !ready) && inputs == 1 && outputs == 1) {
+                            TextButton(onClick = {
+                                connectPending = false
+                                devices.select(Ports.USB, Ports.USB)
+                            }) {
+                                Text(if (devices.direct) "Use Android USB only" else "Use USB only", color = MuColors.primary)
                             }
                         }
                         TextButton(onClick = {

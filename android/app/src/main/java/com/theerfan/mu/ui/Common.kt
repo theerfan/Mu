@@ -293,46 +293,52 @@ fun rememberAudio(enabled: Boolean): Pair<Boolean, String?> {
             delay(150) // Let Android finish publishing both ports and Compose observe the pause.
             // A USB host device may appear without an Android audio callback.
             // Keep watching even if the first attempt failed or a transfer stopped.
-            devices.inspectUsb()
+            devices.refresh()
             if (revision != devices.revision) return@repeatOnLifecycle
             launch {
                 while (true) {
-                    delay(900)
-                    devices.inspectUsb()
+                    delay(if (!ready && devices.direct) 400 else 900)
+                    if (ready) devices.inspectUsb() else devices.refresh()
                 }
             }
-            ready = AudioSession.acquire(context, devices)
-            error = AudioSession.lastError
-            if (!ready) return@repeatOnLifecycle
-            try {
-                val info = FloatArray(14)
-                var frames = 0f
-                var idle = 0
-                var tick = 0
-                while (true) {
-                    delay(100)
-                    if (!NativeAudio.captureInfo(info)) {
-                        error = AudioSession.disconnectMessage()
-                        break
-                    }
-                    if (++tick % 8 == 0) {
-                        val issue = AudioSession.recordingError(context)
-                        if (issue != null) { error = issue; break }
-                    }
-                    idle = if (info[5] == frames) idle + 1 else 0
-                    frames = info[5]
-                    if (idle >= 20) {
-                        error = "No audio frames received. Check USB and microphone access, then retry in Audio."
-                        break
+            var retries = 0
+            while (revision == devices.revision) {
+                ready = AudioSession.acquire(context, devices)
+                error = AudioSession.lastError
+                if (ready) {
+                    try {
+                        error = watchRecording(context) { retries = 0 }
+                    } finally {
+                        ready = false
+                        AudioSession.release()
                     }
                 }
-            } finally {
-                ready = false
-                AudioSession.release()
+                // Only reopen a previously authorized GO. The observer above
+                // continues waiting for hot-plug even after these attempts.
+                val wait = devices.status.retryDelayMs(devices.direct, retries) ?: break
+                retries++
+                delay(wait)
+                devices.refresh()
             }
         }
     }
     return ready to error
+}
+
+private suspend fun watchRecording(context: android.content.Context, onStable: () -> Unit): String {
+    val info = FloatArray(14)
+    var frames = 0f
+    var idle = 0
+    var tick = 0
+    while (true) {
+        delay(100)
+        if (!NativeAudio.captureInfo(info)) return AudioSession.disconnectMessage()
+        if (++tick % 8 == 0) AudioSession.recordingError(context)?.let { return it }
+        idle = if (info[5] == frames) idle + 1 else 0
+        frames = info[5]
+        if (idle >= 20) return "No audio frames received. Check USB and microphone access, then retry in Audio."
+        if (tick == 50) onStable()
+    }
 }
 
 @Composable

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Spark GO audio, 10d6:0211. The separate MIDI interface cannot stream audio. -->
+    <usb-device vendor-id="4310" product-id="529" />
+</resources>

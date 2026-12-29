@@ -9,6 +9,7 @@ import com.theerfan.mu.audio.AudioDevices
 import com.theerfan.mu.ui.AudioDevicesScreen
 import com.theerfan.mu.ui.LocalAudioDevices
 import com.theerfan.mu.ui.LocalOpenAudio
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -174,7 +175,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)
+        // On a cold launch onStart already scans. On a warm launch recheck the
+        // system inventory and grants without trusting the incoming device extra.
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) devices.refresh()
+        else handleIntent(intent)
     }
 
     /** Import a song JSON shared to the app (ACTION_SEND) or opened with it (ACTION_VIEW). */

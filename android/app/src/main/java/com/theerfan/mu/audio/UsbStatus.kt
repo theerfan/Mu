@@ -43,13 +43,23 @@ internal data class UsbStatus(
     val spark = devices.singleOrNull { it.spark }
     val hasGo = devices.any { it.spark || it.midi }
     val summary get() = devices.joinToString("\n") { it.description }
+    val waitingForCable get() = host && !scanFailed && devices.isEmpty()
     val missing get() = when {
         scanFailed -> "Android couldn't list USB devices. Reconnect and tap Retry."
         devices.count { it.spark } > 1 -> "Multiple Spark GO audio devices found. Connect just one."
         devices.any { it.midi } -> "Only Spark GO MIDI is visible. Disconnect Bluetooth audio and reconnect the powered amp by USB."
         !host && devices.isEmpty() -> "This phone doesn't report USB host support. Direct USB needs a USB host."
-        devices.isEmpty() -> "No USB device detected. Power on the amp, use a data cable and check USB host (OTG) mode."
+        devices.isEmpty() -> "Android sees no USB devices. Unlock the phone, power on the GO and reconnect the USB data cable."
         else -> "Spark GO audio hasn't appeared. Disconnect Bluetooth audio and reconnect the powered amp by USB."
+    }
+
+    // Allow a short settling period if Android lists the amp before streaming
+    // is possible. Missing hardware or permission must wait for a real change.
+    fun retryDelayMs(direct: Boolean, attempt: Int): Long? = when {
+        !direct || scanFailed || spark == null || !allowed -> null
+        attempt == 0 -> 750L
+        attempt == 1 -> 1800L
+        else -> null
     }
 
     fun plan(ports: Ports, input: String, output: String, expectUsb: Boolean, mode: UsbMode): RoutePlan {

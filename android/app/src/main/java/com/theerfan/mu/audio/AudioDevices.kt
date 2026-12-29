@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -103,6 +104,7 @@ class AudioDevices(context: Context) : AudioDeviceCallback() {
         else -> UsbMode.AUTO
     })
     internal var status by mutableStateOf(UsbStatus.read(usb, host)); private set
+    private val history = UsbHistory().apply { record(SystemClock.elapsedRealtime(), status) }
     var ports by mutableStateOf(Ports.read(manager)); private set
     private var expectUsb by mutableStateOf(ports.hasUsb || status.hasGo)
     var input by mutableStateOf(prefs.getString("input", null) ?: Ports.AUTO); private set
@@ -148,6 +150,8 @@ class AudioDevices(context: Context) : AudioDeviceCallback() {
         if (mode != UsbMode.SPARK || status.allowed) return
         runCatching {
             val amp = SparkGo.find(usb.deviceList.values) ?: return inspectUsb()
+            // The USB attach chooser may already have granted access while Mu was paused.
+            if (usb.hasPermission(amp)) return inspectUsb()
             val intent = Intent(permissionAction).setPackage(app.packageName)
             usb.requestPermission(amp, PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_IMMUTABLE))
         }.onFailure { permissionError = "Android couldn't request USB access. Reconnect the amp and try again." }
@@ -157,6 +161,7 @@ class AudioDevices(context: Context) : AudioDeviceCallback() {
 
     fun inspectUsb() {
         val next = UsbStatus.read(usb, host)
+        history.record(SystemClock.elapsedRealtime(), next)
         if (next == status) return
         val previous = plan
         val ampChanged = next.spark != status.spark
@@ -177,13 +182,14 @@ class AudioDevices(context: Context) : AudioDeviceCallback() {
         appendLine("Mu $version · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("USB host=${status.host} scanFailed=${status.scanFailed} inputs=${ports.inputs.count { it.usb }} outputs=${ports.outputs.count { it.usb }}")
         appendLine(status.summary.ifBlank { "No USB devices listed" })
-        appendLine("Selected ${selection(input)} → ${selection(output)}")
+        appendLine("Android route${if (direct) " (inactive)" else ""} ${selection(input)} → ${selection(output)}")
         appendLine("GO direct=$direct permission=${status.allowed} ready=$ready")
         if (ready) appendLine("Active ${AudioSession.route.input?.kind} → ${AudioSession.route.output?.kind} at ${AudioSession.sampleRate} Hz")
         (permissionError ?: error)?.let { appendLine(it) }
+        appendLine(history.report(SystemClock.elapsedRealtime()))
     }
 
-    private fun refresh() {
+    internal fun refresh() {
         inspectUsb()
         val next = Ports.read(manager)
         if (next.hasUsb) expectUsb = true

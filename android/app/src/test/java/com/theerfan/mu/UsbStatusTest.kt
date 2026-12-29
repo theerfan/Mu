@@ -67,6 +67,46 @@ class UsbStatusTest {
         assertEquals(direct, replugged.copy(allowed = true).resolve(phone).route)
     }
 
+    @Test fun emptySamsungScanIsDifferentFromFailedScanNoHostAndMidiOnly() {
+        val empty = UsbStatus(true)
+        assertTrue(empty.waitingForCable)
+        assertFalse(UsbStatus(false).waitingForCable)
+        assertFalse(empty.copy(scanFailed = true).waitingForCable)
+        assertFalse(empty.copy(devices = listOf(midi)).waitingForCable)
+        // A saved specific output cannot override Spark GO direct mode.
+        for (snapshot in listOf(empty, empty.copy(devices = listOf(midi)), detected, allowed, empty)) {
+            val result = snapshot.resolve(phone, Ports.USB, "speaker", mode = UsbMode.SPARK)
+            assertEquals(if (snapshot.allowed) direct else null, result.route)
+        }
+    }
+
+    @Test fun shortRetriesApplyOnlyToOneAuthorizedDirectAmp() {
+        assertEquals(750L, allowed.retryDelayMs(true, 0))
+        assertEquals(1800L, allowed.retryDelayMs(true, 1))
+        assertNull(allowed.retryDelayMs(true, 2))
+        assertNull(allowed.retryDelayMs(false, 0))
+        assertNull(detected.retryDelayMs(true, 0))
+        assertNull(UsbStatus(true).retryDelayMs(true, 0))
+        assertNull(allowed.copy(devices = listOf(midi)).retryDelayMs(true, 0))
+        assertNull(allowed.copy(devices = listOf(go, go.copy(deviceId = 99))).retryDelayMs(true, 0))
+    }
+
+    @Test fun diagnosticsRecordShortLivedUsbChangesWithoutSerialsOrPaths() {
+        val history = UsbHistory()
+        val empty = UsbStatus(true)
+        val samples = listOf(empty, empty, UsbStatus(true, listOf(midi)), detected, allowed, empty)
+        samples.forEachIndexed { i, status -> history.record(100L * i, status) }
+        val report = history.report(600)
+        assertTrue(report.contains("scans=6"))
+        assertTrue(report.contains("400 ms ago · 295d:0212"))
+        assertTrue(report.contains("10d6:0211 access=false"))
+        assertTrue(report.contains("10d6:0211 access=true"))
+        assertTrue(report.endsWith("100 ms ago · empty"))
+        assertEquals(6, report.lines().size)
+        repeat(20) { history.record(700L + it, if (it % 2 == 0) allowed else empty) }
+        assertEquals(9, history.report(800).lines().size)
+    }
+
     @Test fun multipleAmpsAndOtherUsbAdaptersAreNeverSilentlyClaimed() {
         val duplicate = allowed.copy(devices = listOf(go, go.copy(deviceId = 99)))
         assertNull(duplicate.resolve(playback).route)
