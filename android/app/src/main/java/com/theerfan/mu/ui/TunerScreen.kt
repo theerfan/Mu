@@ -86,43 +86,52 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
         var freq by remember { mutableFloatStateOf(0f) }
         var level by remember { mutableFloatStateOf(-100f) }
         var voiced by remember { mutableStateOf(false) }
-        LaunchedEffect(ready) {
+        var holding by remember { mutableStateOf(false) }
+        LaunchedEffect(ready, locked) {
             voiced = false
+            holding = false
             level = -100f
             if (!ready) return@LaunchedEffect
             NativeAudio.startTuner()
             val buf = FloatArray(4); val hist = ArrayDeque<Double>()
             var silentFrames = 0
             while (true) {
-                NativeAudio.tuner(buf)
+                val active = NativeAudio.tuner(buf)
                 level = buf[2]
-                if (buf[3] > 0.5f && buf[0] > 0f) {
+                if (active && buf[3] > 0.5f && buf[0] > 0f) {
+                    holding = false
                     hist.addLast(buf[0].toDouble()); if (hist.size > 5) hist.removeFirst()
                     freq = TunerMath.median(hist.toList()).toFloat(); voiced = true; silentFrames = 0
-                } else if (++silentFrames > 15) { voiced = false; hist.clear() }
+                } else {
+                    // Bridge short gaps, then label the last reading while the
+                    // needle settles. A new pluck gets a fresh median.
+                    if (++silentFrames == 4) { holding = true; hist.clear() }
+                    if (silentFrames > 15) voiced = false
+                }
                 delay(33)
             }
         }
         if (error != null) Banner(error, MuColors.wrong, Modifier.padding(horizontal = 20.dp))
-        TunerDisplay(freq.toDouble(), voiced && ready, level, ready, locked) { locked = it }
+        TunerDisplay(freq.toDouble(), voiced && ready, holding, level, ready, locked) { locked = it }
     }
 }
 
 private val TUNING = listOf(40, 45, 50, 55, 59, 64)
 
 @Composable
-private fun TunerDisplay(freq: Double, voiced: Boolean, level: Float, ready: Boolean, locked: Int?, onLock: (Int) -> Unit) {
+private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level: Float, ready: Boolean, locked: Int?, onLock: (Int) -> Unit) {
     val note = if (voiced) TunerMath.nearest(freq).first else -1
     val near = locked ?: if (voiced) TunerMath.nearestString(freq, TUNING) else -1
     val midi = TUNING.getOrNull(near)
     val cents = if (voiced && midi != null) TunerMath.centsFrom(freq, midi) else 0.0
-    val inTune = voiced && abs(cents) <= 5
-    val target = when { !voiced -> MuColors.textMuted; inTune -> MuColors.perfect; abs(cents) <= 15 -> MuColors.ok; else -> MuColors.wrong }
+    val inTune = voiced && !holding && abs(cents) <= 5
+    val target = when { !voiced || holding -> MuColors.textMuted; inTune -> MuColors.perfect; abs(cents) <= 15 -> MuColors.ok; else -> MuColors.wrong }
     val color by animateColorAsState(target, label = "tunerColor")
     val needle by animateFloatAsState(if (voiced) cents.coerceIn(-50.0, 50.0).toFloat() else 0f, spring(dampingRatio = 0.7f, stiffness = 120f), label = "needle")
     val status = when {
         !ready -> "Check audio"
         !voiced -> if (locked == null) "Play one string" else "Play string ${6 - locked}"
+        holding -> "Last reading"
         inTune -> "In tune"
         abs(cents) > 250 -> "Check the string"
         cents < 0 -> "Flat · tune up"

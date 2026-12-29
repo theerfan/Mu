@@ -76,6 +76,65 @@ static void testTuner() {
   CHECK(n > 5 && std::fabs(last.freqHz - 110.f) < 0.5f, "tuner A2: %.2f Hz (truth 110.00), %d estimates", last.freqHz, n);
 }
 
+// Judge the entire decay. A single good reading near the attack can hide
+// a tuner that reports increasingly sharp notes as the signal gets weaker.
+static void testTunerDecay() {
+  for (int sr : {44100, 48000}) {
+    const int block = sr / 100;
+    std::vector<float> samples(block);
+    for (int background = 0; background < 3; ++background) {
+      mu::Tuner tuner(sr);
+      std::mt19937 seed(23);
+      std::normal_distribution<double> white(0, 1);
+      int readings = 0, late = 0, lost = 0;
+      double worst = 0;
+      const long before = gAllocs.load();
+      for (int b = 0; b < 450; ++b) {
+        for (int j = 0; j < block; ++j) {
+          const double t = (b * block + j) / (double)sr;
+          const double phase = 2 * M_PI * 110 * t;
+          double x = .4 * std::exp(-1.65 * t) * (std::sin(phase) + std::exp(-t) *
+                      (.15 * std::sin(2 * phase) + .1 * std::sin(3 * phase)));
+          if (background == 0) x += .001 * white(seed);
+          if (background == 1) x += .002 * std::sin(2 * M_PI * 60 * t) + .001 * std::sin(2 * M_PI * 120 * t);
+          if (background == 2) x += .25 * std::exp(-1.1 * t) * std::sin(2 * phase) + .0005 * white(seed);
+          samples[j] = (float)x;
+        }
+        gdsp::PitchResult p; float db;
+        if (!tuner.feed(samples.data(), block, p, db)) continue;
+        if (!p.voiced) { if (b > 410) ++lost; continue; }
+        ++readings;
+        if (db < -27) ++late;
+        worst = std::max(worst, std::abs(1200 * std::log2(p.freqHz / 110.0)));
+      }
+      CHECK(gAllocs.load() == before && readings >= 45 && late >= 6 && lost >= 5 && worst < 5,
+            "A2 fade @%d background=%d: %d readings, %d quiet, %.2f cents worst", sr, background, readings, late, worst);
+    }
+    mu::Tuner tuner(sr);
+    // Real adjustment while fading, then a different quiet string. Do not lock
+    // the result to A2, the loudest note or a previous string.
+    double phase = 0;
+    for (int step = 0; step < 3; ++step) {
+      const double hz = step == 2 ? 146.832 : 110 * std::exp2((step ? 17. : -13.) / 1200.);
+      const double gain = step == 0 ? .32 : step == 1 ? .006 : .018;
+      int good = 0;
+      for (int b = 0; b < 55; ++b) {
+        for (float& v : samples) {
+          phase += 2 * M_PI * hz / sr;
+          v = (float)(gain * std::sin(phase));
+        }
+        gdsp::PitchResult p; float db;
+        if (tuner.feed(samples.data(), block, p, db) && b > 12 && p.voiced &&
+            std::abs(1200 * std::log2(p.freqHz / hz)) < 1.) ++good;
+      }
+      CHECK(good >= 15, "tuner follows %.2f Hz at gain %.3f @%d (%d accurate readings)", hz, gain, sr, good);
+    }
+    tuner.reset();
+    gdsp::PitchResult p; float db;
+    CHECK(!tuner.feed(samples.data(), block, p, db), "tuner discards old samples after reset @%d", sr);
+  }
+}
+
 static mu::ExpectedEvent ev(double t, std::initializer_list<int> m) {
   mu::ExpectedEvent e; e.t = t; e.dur = 0.5f; for (int v : m) e.midi[e.n++] = v; return e;
 }
@@ -341,23 +400,32 @@ static void testSparkPackets() {
         "Spark GO 44.1 kHz playback fits 10 USB packets, stereo signed LE");
   for (int stride : {88, 90}) {
     mu::Tuner tuner(Rate);
-    int samples = 0, hits = 0;
+    int samples = 0, hits = 0, quiet = 0;
+    double worst = 0;
+    std::mt19937 seed(71);
     bool ok = true;
     const long before = gAllocs.load();
-    for (int b = 0; b < 55; ++b) {
+    for (int b = 0; b < 300; ++b) {
       for (int j = 0; j < Packets; ++j) {
         lengths[j] = j == 9 ? stride : 88;
         for (int k = 0; k < lengths[j]; k += 2) {
-          int sample = (int)std::round(11000 * std::sin(2 * M_PI * 110 * samples++ / (stride == 88 ? 44000 : Rate)));
+          const double t = samples++ / (stride == 88 ? 44000. : (double)Rate);
+          const int hiss = (int)(seed() % 101) - 50;
+          int sample = (int)std::round(11000 * std::exp(-1.65 * t) * std::sin(2 * M_PI * 110 * t)) + hiss;
           bytes[j * stride + k] = (uint8_t)sample;
           bytes[j * stride + k + 1] = (uint8_t)((uint16_t)sample >> 8);
         }
       }
       ok &= decode(bytes, stride, lengths, mono);
       gdsp::PitchResult p; float db;
-      if (tuner.feed(mono, Frames, p, db) && p.voiced && std::abs(p.freqHz - 110) < .5) ++hits;
+      if (tuner.feed(mono, Frames, p, db) && p.voiced) {
+        ++hits;
+        if (db < -40) ++quiet;
+        worst = std::max(worst, std::abs(1200 * std::log2(p.freqHz / 110.0)));
+      }
     }
-    CHECK(ok && gAllocs.load() == before && hits > 10, "Spark GO %d-byte packet capture and A2 pitch (%d matches)", stride, hits);
+    CHECK(ok && gAllocs.load() == before && hits > 75 && quiet > 10 && worst < 5,
+          "Spark GO %d-byte A2 fade (%d readings, %d below -40 dBFS, %.2f cents worst)", stride, hits, quiet, worst);
   }
   lengths[2] = 93;
   CHECK(!decode(bytes, 90, lengths, mono), "Spark GO invalid packet length rejected");
@@ -391,6 +459,7 @@ int main() {
       CHECK(first && second, "quiet repeat after a louder pluck @%d", sr);
     }
   }
+  testTunerDecay();
   testInterface();
   testSparkPackets();
   std::printf("== %d passed, %d failed\n", pass, fail);

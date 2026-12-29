@@ -188,9 +188,89 @@ int PlayAnalyzer::finish(Judgement* out, int maxOut) {
 }
 
 // ---------------- Tuner ----------------
-Tuner::Tuner(int sr) : W_(pow2Ceil(sr * 0.06)), hop_(pow2Ceil(sr * 0.06) / 4), yin_(sr, pow2Ceil(sr * 0.06), 60.f, 1400.f) {
-  win_.assign(W_, 0.f);
+Tuner::Tuner(int sr)
+    : sr_(sr), W_(pow2Ceil(sr * 0.06)), hop_(W_ / 4), width_(std::max(1, sr / 2400)),
+      yin_(sr, W_ - width_ + 1, 60.f, 1400.f, .10f), win_(W_), filtered_(yin_.windowSize()) {
+  // The general note detector can accept a weaker, higher octave. A tuner
+  // needs a clear period even when the fundamental is fading.
+  yin_.subharmonicThr = 0.f;
+  yin_.voicedConfidence = .90f;
 }
+
+void Tuner::reset() {
+  // feed() requires a complete new window before reading any samples.
+  sinceLast_ = 0;
+  fed_ = 0;
+  peakDb_ = lowDb_ = -120.f;
+  lastHz_ = 0.f;
+}
+
+gdsp::PitchResult Tuner::estimate(float db) {
+  // Reset on silence or a new pluck, including a softer one after a loud note.
+  if (db <= -60.f || db > lowDb_ + 4.f) {
+    peakDb_ = lowDb_ = db;
+    lastHz_ = 0.f;
+  }
+  if (db <= -60.f) return {};
+  if (db >= peakDb_) peakDb_ = lowDb_ = db;
+  lowDb_ = std::min(lowDb_, db);
+
+  // YIN picks the first local minimum below its threshold. A short moving
+  // average suppresses the little dips that broadband noise adds before the
+  // true period. Keep the meter on the unfiltered samples.
+  const int size = yin_.windowSize();
+  double sum = 0;
+  for (int i = 0; i < width_ - 1; ++i) sum += win_[i];
+  for (int i = 0; i < size; ++i) {
+    sum += win_[i + width_ - 1];
+    filtered_[i] = (float)(sum / width_);
+    sum -= win_[i];
+  }
+  const auto pitch = yin_.process(filtered_.data());
+  if (!pitch.voiced || !(pitch.freqHz > 0.f) || !std::isfinite(pitch.freqHz)) return {};
+
+  // Refine the period across nearly half the window. Normalized correlation
+  // compares the shapes even when the second half has lost amplitude.
+  const float period = sr_ / pitch.freqHz;
+  const int cycles = std::max(1, (int)std::round(0.45f * size / period));
+  const int center = (int)std::round(cycles * period);
+  // Limit refinement to about 14 cents around the measured period.
+  // There is no reference to the target string or its in-tune frequency.
+  const int radius = std::max(3, (int)std::ceil(.008 * center));
+  const int n = size - center - radius;
+  if (n <= 0 || center <= radius) return {};
+  double aa = 0;
+  for (int i = 0; i < n; ++i) aa += filtered_[i] * filtered_[i];
+  auto correlation = [&](int lag) {
+    double ab = 0, bb = 0;
+    for (int i = 0; i < n; ++i) {
+      const float a = filtered_[i], b = filtered_[i + lag];
+      bb += b * b; ab += a * b;
+    }
+    return ab / std::sqrt(aa * bb + 1e-24);
+  };
+  int best = center - radius;
+  double peak = correlation(best);
+  for (int lag = best + 1; lag <= center + radius; ++lag) {
+    const double c = correlation(lag);
+    if (c > peak) { peak = c; best = lag; }
+  }
+  // As the pluck recedes into the noise floor, require closer agreement
+  // across cycles. Reject a boundary peak instead of extrapolating it.
+  const bool fading = db < peakDb_ - 16.f;
+  if (peak < (fading ? .996 : .955) || std::abs(best - center) == radius) return {};
+  const double left = correlation(best - 1), right = correlation(best + 1);
+  const double curvature = left + right - 2 * peak;
+  if (curvature >= -1e-12) return {};
+  const double lag = best + .5 * (left - right) / curvature;
+  const float hz = (float)(sr_ * cycles / lag);
+  // A ringing overtone or steady hum can become periodic again after the
+  // string dies. Ignore large jumps on the tail until the next attack.
+  if (fading && lastHz_ > 0 && (hz > lastHz_ * 1.08f || lastHz_ > hz * 1.08f)) return {};
+  lastHz_ = hz;
+  return {hz, std::min((float)peak, pitch.confidence), true};
+}
+
 bool Tuner::feed(const float* x, int n, gdsp::PitchResult& res, float& rmsDb) {
   bool got = false;
   while (n > 0) {
@@ -202,7 +282,7 @@ bool Tuner::feed(const float* x, int n, gdsp::PitchResult& res, float& rmsDb) {
       sinceLast_ = 0;
       double e = 0; for (float v : win_) e += (double)v * v;
       rmsDb = (float)(10.0 * std::log10(e / W_ + 1e-12));
-      res = rmsDb > -60.f ? yin_.process(win_.data()) : gdsp::PitchResult{};
+      res = estimate(rmsDb);
       got = true;
     } else if (sinceLast_ == hop_) sinceLast_ = 0;
   }

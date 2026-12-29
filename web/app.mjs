@@ -37,6 +37,7 @@ let run = null,
   pendingPlay = 0;
 let drag = false,
   tunerOwnsMic = false,
+  lastPitchTime = -Infinity,
   micRequest = 0,
   loadRequest = 0;
 const rail = $('seek').parentElement;
@@ -454,14 +455,17 @@ function micBlock(block) {
   if ($('tuneDlg').open) {
     const freq = core.tune(samples.length);
     if (freq < 0) return;
-    const midi = 69 + 12 * Math.log2(freq / 440),
-      cents = Math.round(100 * (midi - (targetMidi ?? Math.round(midi))));
+    if (freq) lastPitchTime = time;
+    else if (time - lastPitchTime < 0.15) return;
+    const midi = freq ? 69 + 12 * Math.log2(freq / 440) : 0,
+      deviation = 100 * (midi - (targetMidi ?? Math.round(midi))),
+      cents = Math.round(deviation);
     $('pitch').textContent = freq ? noteName(Math.round(midi)) : '—';
     $('cents').textContent = freq
-      ? Math.round(freq) + ' Hz · ' + (cents > 0 ? '+' : '') + cents + ' cents'
+      ? freq.toFixed(1) + ' Hz · ' + (cents > 0 ? '+' : '') + cents + ' cents'
       : 'Play one string';
     $('needle').style.left = (freq ? clamp(50 + cents, 0, 100) : 50) + '%';
-    $('pitch').style.color = freq && Math.abs(cents) <= 5 ? 'var(--green)' : '';
+    $('pitch').style.color = freq && Math.abs(deviation) <= 5 ? 'var(--green)' : '';
     return;
   }
   if (!run || state.song.file) return;
@@ -538,6 +542,7 @@ function stopMic() {
   micRequest++;
   if (audio.mic && run) pause();
   audio.disconnect();
+  core.resetTuner();
   syncMic();
 }
 async function startMic() {
@@ -768,6 +773,8 @@ $('tuner').onclick = () => {
     b.textContent = midi == null ? 'Auto' : noteName(midi);
     if (index) b.setAttribute('aria-label', 'String ' + (strings.length + 1 - index) + ' ' + noteName(midi));
     b.onclick = () => {
+      core.resetTuner();
+      lastPitchTime = -Infinity;
       targetMidi = midi;
       for (const button of choices) button.setAttribute('aria-pressed', String(b === button));
       $('pitch').textContent = '—';

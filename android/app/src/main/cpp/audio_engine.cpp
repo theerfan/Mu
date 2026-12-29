@@ -432,7 +432,9 @@ void AudioEngine::startTuner() {
   if (!tuner_) return;
   activeBank_.store(-1, std::memory_order_release);
   backingPlaying_.store(false, std::memory_order_release);
-  setModeSync(Mode::Idle);
+  if (!setModeSync(Mode::Idle)) return;
+  tuner_->reset();
+  tVoiced_.store(false); tDb_.store(-100.f); tFreq_.store(0.f); tConf_.store(0.f);
   setModeSync(Mode::Tuner);
 }
 

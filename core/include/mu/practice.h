@@ -77,15 +77,21 @@ class PlayAnalyzer {
   double timeOf(long long idx) const { return anchorT_ + (double)(idx - anchorIdx_) / sr_; }
 };
 
-// Streaming tuner: YIN over the most recent window, evaluated every hop.
+// Streaming tuner: YIN period search followed by multi-cycle correlation.
 class Tuner {
  public:
   explicit Tuner(int sampleRate);
+  void reset();
   // Returns true when a new estimate is available in result.
   bool feed(const float* x, int n, gdsp::PitchResult& result, float& rmsDb);
  private:
-  int W_, hop_; gdsp::YinPitch yin_;
-  std::vector<float> win_; int sinceLast_ = 0; long long fed_ = 0;
+  gdsp::PitchResult estimate(float db);
+  int sr_, W_, hop_, width_;
+  gdsp::YinPitch yin_;
+  std::vector<float> win_, filtered_;
+  int sinceLast_ = 0;
+  long long fed_ = 0;
+  float peakDb_ = -120.f, lowDb_ = -120.f, lastHz_ = 0.f;
 };
 
 struct WaitStatus {

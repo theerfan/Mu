@@ -60,6 +60,7 @@ EXPORT(listen) int listen(int n) {
   result[0][2] = s.missingPc; result[0][3] = s.extraPc;
   return 1;
 }
+EXPORT(resetTuner) void resetTuner() { if (tuner) tuner->reset(); }
 EXPORT(tune) float tune(int n) {
   gdsp::PitchResult pitch;
   float rms;

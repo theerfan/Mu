@@ -23,7 +23,7 @@ old one (an APK from before this change needs one uninstall).
 
 1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** keeps recording and playback on USB. If Mu cannot open both, it stays silent. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
 2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Mu never plays the captured guitar back through the output.
-3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents.
+3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents. When a fading note becomes hard to measure, **Last reading** briefly shows the last reliable value in gray. Pick the string again for a fresh reading.
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
 5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
 
@@ -98,7 +98,7 @@ Oboe output callback (audio thread, drives the clock)
 Analysis thread (std::thread)
   ├─ maps input frames → output-timeline frames (AAudio timestamps of both streams; fallback: callback pairing)
   ├─ song time = (output frame − song start frame)/sr − calibrated offset
-  └─ mode: Tuner (YIN) | Calibrate (onset collector) | Play (mucore::PlayAnalyzer) → SPSC judgement queue
+  └─ mode: Tuner (YIN + multi-cycle correlation) | Calibrate (onset collector) | Play (mucore::PlayAnalyzer) → SPSC judgement queue
 UI (Compose, every frame): song time from the output timestamp, polls judgements over JNI
 ```
 * Audio callback: no allocation, locks, logging or JNI; only ring writes, atomics and click synthesis.
