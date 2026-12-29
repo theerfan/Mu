@@ -1,9 +1,11 @@
 package com.theerfan.mu.audio
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.hardware.usb.UsbConstants
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -14,6 +16,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 
 enum class PortKind { BUILTIN, WIRED, USB, BLUETOOTH, OTHER }
 
@@ -92,76 +95,110 @@ class AudioDevices(context: Context) : AudioDeviceCallback() {
     private val manager = context.getSystemService(AudioManager::class.java)
     private val app = context.applicationContext
     private val usb = context.getSystemService(UsbManager::class.java)
-    var sparkPresent by mutableStateOf(false); private set
-    var sparkAllowed by mutableStateOf(false); private set
+    private val host = app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
     private val prefs = context.getSharedPreferences("audio-devices", Context.MODE_PRIVATE)
-    var direct by mutableStateOf(prefs.getBoolean("spark-direct", false)); private set
+    private var mode by mutableStateOf(when {
+        prefs.getBoolean("spark-direct", false) -> UsbMode.SPARK
+        prefs.contains("spark-direct") -> UsbMode.ANDROID
+        else -> UsbMode.AUTO
+    })
+    internal var status by mutableStateOf(UsbStatus.read(usb, host)); private set
     var ports by mutableStateOf(Ports.read(manager)); private set
-    var usbSummary by mutableStateOf(""); private set
-    private var expectUsb by mutableStateOf(ports.hasUsb)
+    private var expectUsb by mutableStateOf(ports.hasUsb || status.hasGo)
     var input by mutableStateOf(prefs.getString("input", null) ?: Ports.AUTO); private set
     var output by mutableStateOf(prefs.getString("output", null) ?: Ports.AUTO); private set
     var revision by mutableStateOf(0); private set
-    val plan get() = ports.plan(input, output, expectUsb || sparkPresent)
+    val plan get() = status.plan(ports, input, output, expectUsb, mode)
+    val direct get() = mode == UsbMode.SPARK || plan.route?.input == SparkGo.port
+    var permissionError by mutableStateOf<String?>(null); private set
+    private val permissionAction = "${app.packageName}.SPARK_PERMISSION"
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            // Query the current connection and permission, never trust intent extras.
+            inspectUsb()
+            if (intent.action == permissionAction && mode == UsbMode.SPARK && status.spark != null && !status.allowed)
+                permissionError = "USB access wasn't granted. Tap Allow USB access to try again."
+        }
+    }
 
-    fun start() { refresh(); manager.registerAudioDeviceCallback(this, Handler(Looper.getMainLooper())) }
-    fun stop() = manager.unregisterAudioDeviceCallback(this)
+    fun start() {
+        ContextCompat.registerReceiver(app, receiver, IntentFilter(permissionAction).apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        refresh()
+        manager.registerAudioDeviceCallback(this, Handler(Looper.getMainLooper()))
+    }
+    fun stop() {
+        manager.unregisterAudioDeviceCallback(this)
+        app.unregisterReceiver(receiver)
+    }
     override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refresh()
     override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refresh()
 
     fun useDirect(value: Boolean) {
-        direct = value
+        mode = if (value) UsbMode.SPARK else UsbMode.ANDROID
         prefs.edit().putBoolean("spark-direct", value).apply()
+        permissionError = null
         retry()
-        if (value && !sparkAllowed && sparkPresent) {
-            val amp = runCatching { SparkGo.find(usb) }.getOrNull() ?: return
-            val intent = Intent("${app.packageName}.SPARK_PERMISSION").setPackage(app.packageName)
-            // Check hasPermission on resume / refresh, never trust broadcast extras.
-            runCatching {
-                usb.requestPermission(amp, PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_IMMUTABLE))
-            }.onFailure { retry() }
-        }
+    }
+
+    fun requestSparkPermission() {
+        permissionError = null
+        if (mode != UsbMode.SPARK || status.allowed) return
+        runCatching {
+            val amp = SparkGo.find(usb.deviceList.values) ?: return inspectUsb()
+            val intent = Intent(permissionAction).setPackage(app.packageName)
+            usb.requestPermission(amp, PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_IMMUTABLE))
+        }.onFailure { permissionError = "Android couldn't request USB access. Reconnect the amp and try again." }
     }
 
     internal fun connectSpark() = SparkGo.connect(usb)
 
-    // Check USB separately from Android audio ports. A GO may appear on the bus
-    // even when the framework cannot create a capture or playback port.
     fun inspectUsb() {
-        val amp = runCatching { SparkGo.find(usb) }.getOrNull()
-        val allowed = amp != null && usb.hasPermission(amp)
-        if (sparkPresent != (amp != null) || (direct && sparkAllowed != allowed)) revision++
-        if (amp != null) expectUsb = true
-        sparkPresent = amp != null
-        sparkAllowed = allowed
-        usbSummary = runCatching {
-            usb?.deviceList?.values.orEmpty().mapNotNull { device ->
-                val streams = (0 until device.interfaceCount).map { device.getInterface(it) }
-                    .filter { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO && it.interfaceSubclass == 2 }
-                if (streams.isEmpty()) return@mapNotNull null
-                val endpoints = streams.flatMap { port -> (0 until port.endpointCount).map { port.getEndpoint(it) } }
-                    .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && it.attributes and 0x30 != 0x10 }
-                val names = listOfNotNull(
-                    "capture".takeIf { endpoints.any { ep -> ep.direction == UsbConstants.USB_DIR_IN } },
-                    "playback".takeIf { endpoints.any { ep -> ep.direction == UsbConstants.USB_DIR_OUT } },
-                )
-                val id = "%04x:%04x".format(device.vendorId, device.productId)
-                "${device.productName ?: "USB audio"} ($id) · ${names.joinToString(" + ")}"
-            }.joinToString("\n")
-        }.getOrDefault("")
+        val next = UsbStatus.read(usb, host)
+        if (next == status) return
+        val previous = plan
+        val ampChanged = next.spark != status.spark
+        if (ampChanged || next.allowed) permissionError = null
+        if (next.hasGo) expectUsb = true
+        status = next
+        if (previous != plan || (ampChanged && direct)) revision++
+    }
+
+    // Explicit clipboard action only. Leave out serials, device paths and user-assigned names.
+    fun usbDetails(ready: Boolean, error: String?) = buildString {
+        fun selection(key: String) = when (key) {
+            Ports.AUTO, Ports.USB, Ports.SYSTEM -> key
+            else -> "specific"
+        }
+        @Suppress("DEPRECATION")
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        appendLine("Mu $version · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("USB host=${status.host} scanFailed=${status.scanFailed} inputs=${ports.inputs.count { it.usb }} outputs=${ports.outputs.count { it.usb }}")
+        appendLine(status.summary.ifBlank { "No USB devices listed" })
+        appendLine("Selected ${selection(input)} → ${selection(output)}")
+        appendLine("GO direct=$direct permission=${status.allowed} ready=$ready")
+        if (ready) appendLine("Active ${AudioSession.route.input?.kind} → ${AudioSession.route.output?.kind} at ${AudioSession.sampleRate} Hz")
+        (permissionError ?: error)?.let { appendLine(it) }
     }
 
     private fun refresh() {
         inspectUsb()
         val next = Ports.read(manager)
         if (next.hasUsb) expectUsb = true
-        if (next != ports) { ports = next; if (!direct) revision++ }
+        if (next != ports) {
+            val wasDirect = direct
+            ports = next
+            if (!wasDirect || !direct) revision++
+        }
     }
     fun select(inputKey: String, outputKey: String) {
         input = inputKey
         output = outputKey
-        prefs.edit().putString("input", input).putString("output", output).apply()
-        expectUsb = ports.hasUsb
+        mode = UsbMode.AUTO
+        prefs.edit().putString("input", input).putString("output", output).remove("spark-direct").apply()
+        expectUsb = ports.hasUsb || status.hasGo
         retry()
     }
     fun retry() { refresh(); revision++ }

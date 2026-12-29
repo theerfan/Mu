@@ -58,7 +58,8 @@ internal class SparkGo private constructor(private val connection: UsbDeviceConn
         stride = SparkFormat.inputStride(connection.rawDescriptors)
             ?: error("This Spark USB format is unsupported. Choose Android audio.")
         val interfaces = (0 until device.interfaceCount).map { device.getInterface(it) }
-        fun port(id: Int, alt: Int) = interfaces.single { it.id == id && it.alternateSetting == alt }
+        fun port(id: Int, alt: Int) = interfaces.singleOrNull { it.id == id && it.alternateSetting == alt }
+            ?: error("Android didn't expose Spark GO interface $id (setting $alt). Reconnect the amp.")
         for (id in 1..3) {
             val iface = port(id, 0)
             check(iface.interfaceClass == 1 && connection.claimInterface(iface, true)) {
@@ -85,12 +86,13 @@ internal class SparkGo private constructor(private val connection: UsbDeviceConn
 
     companion object {
         val port = Port(-1, "spark-go-usb-direct", "Spark GO USB · direct", PortKind.USB)
-        fun find(manager: UsbManager?) = manager?.deviceList?.values?.singleOrNull {
-            SparkFormat.matches(it.vendorId, it.productId) &&
-                (it.productName.isNullOrBlank() || it.productName?.contains("Spark GO", ignoreCase = true) == true)
+        // Some Android builds mask or rewrite product strings. Check the device IDs
+        // here and validate the complete audio layout before claiming interfaces.
+        fun find(devices: Collection<UsbDevice>) = devices.singleOrNull {
+            SparkFormat.matches(it.vendorId, it.productId)
         }
         fun connect(manager: UsbManager): SparkGo {
-            val device = find(manager) ?: error("Spark GO USB unavailable. Check power and the data cable. Disconnect Bluetooth audio.")
+            val device = find(manager.deviceList.values) ?: error("Spark GO USB unavailable. Check power and the data cable. Disconnect Bluetooth audio.")
             check(manager.hasPermission(device)) { "Allow USB access in Audio to use Spark GO directly." }
             val connection = manager.openDevice(device) ?: error("Android could not open the Spark GO USB connection.")
             val amp = SparkGo(connection)

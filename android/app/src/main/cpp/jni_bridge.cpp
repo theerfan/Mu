@@ -35,6 +35,11 @@ FN(jint, openSpark)(JNIEnv*, jobject, jint fd, jint maxInput) {
   std::lock_guard<std::mutex> l(gMutex);
   return eng().openSpark(fd, maxInput);
 }
+FN(jstring, sparkFailure)(JNIEnv* env, jobject) {
+  std::lock_guard<std::mutex> l(gMutex);
+  const auto reason = eng().sparkFailure();
+  return reason.empty() ? nullptr : env->NewStringUTF(reason.c_str());
+}
 FN(void, setCapture)(JNIEnv*, jobject, jint channel, jfloat gain) { eng().setCapture(channel, gain); }
 FN(jboolean, captureInfo)(JNIEnv* env, jobject, jfloatArray out) {
   std::lock_guard<std::mutex> l(gMutex);

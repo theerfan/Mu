@@ -31,6 +31,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   ~AudioEngine();
   int open(bool unprocessed, int inputId, int outputId, int channels);  // returns the sample rate, or a negative oboe::Result
   int openSpark(int fd, int maxInput);
+  std::string sparkFailure() const { return spark_ ? spark_->failure() : std::string{}; }
   bool start();
   void stop();
   void close();

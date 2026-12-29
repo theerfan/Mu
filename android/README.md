@@ -21,7 +21,7 @@ old one (an APK from before this change needs one uninstall).
 
 ## First run
 
-1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** requires both USB ports and stops playback if either is missing. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
+1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** keeps recording and playback on USB. If Mu cannot open both, it stays silent. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
 2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Mu never plays the captured guitar back through the output.
 3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents.
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
@@ -34,8 +34,15 @@ The whole app follows rotation. Switch on **Audio → Keep landscape** to stay s
 Positive Grid [supports computer USB audio and excludes Android](https://help.positivegrid.com/hc/en-us/articles/29251470632973-USB-Recording). Mu includes an experimental alternative for phones with USB host support. The app needs the Spark GO USB device to appear on the Android USB bus. The separate MIDI device cannot carry guitar audio.
 
 1. Disconnect Spark GO Audio from Bluetooth, power on the GO, connect it to the phone with a data cable and plug headphones into the amp.
-2. Open **Audio**. If Android already offers Spark GO USB input and output, try selecting both. Otherwise, when **Use Spark GO directly** appears, tap it and allow USB access. Use **Return to Android audio** to release it.
+2. Open **Audio**. If Android already offers Spark GO USB input and output, try selecting both. If either port is missing, tap **Connect Spark GO** and allow USB access. You can tap it before connecting the cable. Keep Audio open while the GO starts up. Use **Return to Android audio** to release it.
 3. Look for a clear change on the input meter while picking an open string. Test the output, then tune and run tap-along calibration. If the amp goes away, reconnect and grant permission as needed. Direct mode does not use the phone speaker.
+
+**Android USB** counts the ports available to Android audio. Direct USB can still work with zero Android inputs. **Auto** and **USB only** can use a single authorized GO directly if Android lacks one or both ports. This does not override an explicit input or output choice.
+
+* **Spark GO USB · 10d6:0211** is the audio device. If asked, tap **Allow USB access** after reconnecting.
+* **Spark GO MIDI · 295d:0212** alone means the phone has detected the control interface. Give the amp time to start. If the audio device never appears, disconnect Bluetooth audio and reconnect the powered amp.
+* **No USB device detected** means Mu cannot see the amp. Check the USB data cable and USB host (OTG) mode on the phone.
+* **Copy USB details** copies the phone model, Android version, USB IDs, ports, permission state and any current error to the clipboard. It leaves out recordings and serial numbers.
 
 This is an app-only USB streaming implementation. It checks the configuration for the observed 10d6:0211 audio device and uses its UAC1 stereo playback and mono capture endpoints at 44.1 kHz. It does not install anything into Android or change firmware. It may fail if the phone cannot enumerate the GO, the USB interfaces cannot be claimed, or a firmware version exposes a different format. Descriptor and synthetic PCM tests run on the host. Live duplex streaming still needs validation on physical Android hardware.
 

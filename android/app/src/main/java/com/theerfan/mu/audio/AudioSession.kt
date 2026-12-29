@@ -32,10 +32,10 @@ object AudioSession {
             lastError = "Audio is already in use. Tap Retry."
             return false
         }
-        val requested: AudioRoute
+        val plan = devices.plan
+        val requested = plan.route ?: return fail(plan.error ?: "Device unavailable")
         val sr: Int
-        if (devices.direct) {
-            requested = AudioRoute(SparkGo.port, SparkGo.port)
+        if (requested.input == SparkGo.port) {
             val amp = try { devices.connectSpark() } catch (e: Exception) {
                 return fail(e.message ?: "Spark GO could not start. Reconnect and retry.")
             }
@@ -44,8 +44,6 @@ object AudioSession {
             sessionId = 0
             effectsReport = "Spark GO direct USB"
         } else {
-            val plan = devices.plan
-            requested = plan.route ?: return fail(plan.error ?: "Device unavailable")
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val raw = requested.input?.usb == true || am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
             sr = NativeAudio.open(raw, requested.input?.id ?: 0, requested.output?.id ?: 0, requested.input?.channels ?: 1)
@@ -55,7 +53,7 @@ object AudioSession {
         if (spark == null) disableEffects()
         if (!NativeAudio.start()) return fail("Audio did not start. Check microphone access and try again.")
         val info = FloatArray(14)
-        if (!NativeAudio.captureInfo(info)) return fail("Device disconnected. Reconnect or retry in Audio.")
+        if (!NativeAudio.captureInfo(info)) return fail(disconnectMessage())
         val inputId = info[0].toInt()
         val outputId = info[1].toInt()
         route = if (spark != null) requested else {
@@ -74,6 +72,12 @@ object AudioSession {
         generation++
         Log.i(TAG, "Opened ${route.label} ($inputId → $outputId), $channels input channels at $sr Hz")
         return true
+    }
+
+    fun disconnectMessage(): String {
+        if (spark == null) return "Audio disconnected. Reconnect the device or retry in Audio."
+        val reason = NativeAudio.sparkFailure() ?: "Spark GO USB transfer stopped."
+        return "$reason Reconnect the amp and tap Retry."
     }
 
     fun recordingError(context: Context): String? {

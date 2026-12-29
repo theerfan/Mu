@@ -7,6 +7,7 @@ object NativeAudio {
     /** Opens the Oboe full-duplex pair; returns the sample rate, or a negative oboe::Result. */
     external fun open(unprocessed: Boolean, inputId: Int, outputId: Int, inputChannels: Int): Int
     external fun openSpark(fileDescriptor: Int, maxInputPacket: Int): Int
+    external fun sparkFailure(): String?
     external fun setCapture(channel: Int, gain: Float)
     /** Input and output IDs, channel count, active channel, boosted peak, frames received, raw channel peaks. */
     external fun captureInfo(out: FloatArray): Boolean

@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <thread>
+#include <string>
 #include "mu/spark_audio.h"
 
 namespace mu {
@@ -16,11 +17,14 @@ class SparkStream {
   ~SparkStream() { stop(); }
   void start();
   void stop();
+  std::string failure() const;
  private:
   void run();
   AudioEngine& engine_;
   const int fd_, maxInput_;
   std::atomic<bool> running_{false};
+  std::atomic<const char*> failedStep_{nullptr};
+  std::atomic<int> failedCode_{0};
   std::thread thread_;
 };
 } // namespace mu

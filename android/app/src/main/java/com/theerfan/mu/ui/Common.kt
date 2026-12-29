@@ -73,6 +73,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.theerfan.mu.audio.AudioDevices
 import com.theerfan.mu.audio.NativeAudio
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.theerfan.mu.audio.AudioSession
 import kotlin.math.abs
@@ -283,11 +284,22 @@ fun rememberAudio(enabled: Boolean): Pair<Boolean, String?> {
     val devices = LocalAudioDevices.current
     var ready by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(enabled, lifecycle, devices.revision) {
+    val revision = devices.revision
+    LaunchedEffect(enabled, lifecycle, revision) {
         error = null
         if (!enabled) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             delay(150) // Let Android finish publishing both ports and Compose observe the pause.
+            // A USB host device may appear without an Android audio callback.
+            // Keep watching even if the first attempt failed or a transfer stopped.
+            devices.inspectUsb()
+            if (revision != devices.revision) return@repeatOnLifecycle
+            launch {
+                while (true) {
+                    delay(900)
+                    devices.inspectUsb()
+                }
+            }
             ready = AudioSession.acquire(context, devices)
             error = AudioSession.lastError
             if (!ready) return@repeatOnLifecycle
@@ -299,12 +311,10 @@ fun rememberAudio(enabled: Boolean): Pair<Boolean, String?> {
                 while (true) {
                     delay(100)
                     if (!NativeAudio.captureInfo(info)) {
-                        error = if (devices.direct) "Spark USB transfer stopped. Reconnect the amp, retry or use Android audio."
-                                else "Audio disconnected. Reconnect the device or retry in Audio."
+                        error = AudioSession.disconnectMessage()
                         break
                     }
                     if (++tick % 8 == 0) {
-                        devices.inspectUsb()
                         val issue = AudioSession.recordingError(context)
                         if (issue != null) { error = issue; break }
                     }

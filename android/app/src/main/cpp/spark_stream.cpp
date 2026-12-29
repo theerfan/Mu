@@ -54,7 +54,14 @@ struct Transfer {
 };
 }  // namespace
 
+std::string SparkStream::failure() const {
+  const auto step = failedStep_.load();
+  if (!step) return {};
+  return std::string("Spark GO USB ") + step + " failed (" + std::to_string(failedCode_.load()) + ").";
+}
+
 void SparkStream::start() {
+  failedStep_.store(nullptr);
   running_.store(true);
   thread_ = std::thread(&SparkStream::run, this);
 }
@@ -73,6 +80,8 @@ void SparkStream::run() {
   long long read = 0;
   auto fail = [&](const char* step, int code) {
     __android_log_print(ANDROID_LOG_WARN, "MuAudio", "GO USB %s failed (%d)", step, code);
+    failedCode_.store(code);
+    failedStep_.store(step);  // All step names have static storage.
     engine_.disconnected_.store(true);
     running_.store(false);
   };
@@ -96,7 +105,7 @@ void SparkStream::run() {
       if (errno != EAGAIN) { fail("reap", errno); break; }
       const int r = poll(&pfd, 1, 40);
       if (r < 0 && errno == EINTR) continue;
-      if (r < 0 || pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) { fail("poll", pfd.revents); break; }
+      if (r < 0 || pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) { fail("poll", r < 0 ? errno : pfd.revents); break; }
       if (++timeouts >= 25) { fail("timeout", ETIMEDOUT); break; }
       continue;
     }
