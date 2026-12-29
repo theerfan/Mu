@@ -1,9 +1,5 @@
 package com.theerfan.mu.song
 
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -40,15 +36,15 @@ object Arrangements {
      * they fall on a beat and at least a beat after the last kept one.
      */
     fun basics(song: Song): Song {
-        val beats = Timing.beatTimes(song.tempoMap, song.endTime).toDoubleArray()
-        val num = song.timeSig.firstOrNull()?.num?.coerceAtLeast(1) ?: 4
+        val grid = Timing.grid(song)
+        val beats = grid.times
         val keep = ArrayList<SongEvent>()
         var lastChord: Set<Int>? = null
         var lastT = Double.NEGATIVE_INFINITY
         for (e in song.events) {
             val bi = nearestBeat(beats, e.t)
             val onBeat = bi >= 0 && abs(beats[bi] - e.t) < 0.08 * beatLen(beats, bi)
-            val onBar = onBeat && bi % num == 0
+            val onBar = onBeat && grid.beats[bi].inBar == 0
             val gapOk = lastT == Double.NEGATIVE_INFINITY || e.t - lastT >= 0.95 * beatLen(beats, maxOf(bi, 0))
             if (e.isChord) {
                 val pcs = e.notes.map { it.midi % 12 }.toSet()
@@ -61,7 +57,7 @@ object Arrangements {
 
     /** Simplified: chords keep their 3 lowest strings (triad / power shape of the real voicing); runs faster than half a beat are thinned. */
     fun simplified(song: Song): Song {
-        val beats = Timing.beatTimes(song.tempoMap, song.endTime).toDoubleArray()
+        val beats = Timing.grid(song).times
         val keep = ArrayList<SongEvent>()
         var lastT = Double.NEGATIVE_INFINITY
         for (e in song.events) {
@@ -195,7 +191,7 @@ object Difficulty {
         val shifts = positions.zipWithNext().count { (a, b) -> abs(a - b) >= 5 }
         val tech = HashMap<String, Int>()
         for (e in ev) {
-            val names = e.techNames + e.notes.flatMap { n -> n.tech.mapNotNull { t -> (t as? JsonPrimitive)?.contentOrNull ?: (t as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull } }
+            val names = e.techNames + e.notes.flatMap { it.tech.mapNotNull(::techName) }
             for (t in names.distinct()) if (!t.startsWith("strum") && !t.startsWith("arpeggio")) tech[t] = (tech[t] ?: 0) + 1
         }
         val maxNotes = ev.maxOfOrNull { it.notes.size } ?: 0

@@ -49,12 +49,10 @@ object BackingBuilder {
      * hats, and a bass note on each bar (and on every chord change) one or two octaves under the lowest note played.
      */
     fun groove(song: Song): List<SynthNotes.Note> {
-        val beats = Timing.beatTimes(song.tempoMap, song.endTime)
-        val num = song.timeSig.firstOrNull()?.num?.coerceAtLeast(1) ?: 4
+        val grid = Timing.grid(song)
         val out = ArrayList<SynthNotes.Note>()
-        for ((i, t) in beats.withIndex()) {
-            val pos = i % num
-            val next = beats.getOrNull(i + 1) ?: (t + (beats.getOrNull(1) ?: 0.5))
+        for ((t, pos, num, duration) in grid.beats) {
+            val next = t + duration
             if (pos == 0 || (num == 4 && pos == 2)) out += SynthNotes.Note(t, 0.3, 36, 0.9f, Voice.DRUMS)
             if ((num == 4 && (pos == 1 || pos == 3)) || (num == 2 && pos == 1)) out += SynthNotes.Note(t, 0.2, 38, 0.7f, Voice.DRUMS)
             out += SynthNotes.Note(t, 0.05, 42, if (pos == 0) 0.5f else 0.35f, Voice.DRUMS)
@@ -70,16 +68,27 @@ object BackingBuilder {
             if (e.isChord && pcs != lastPcs) anchors += e.t to e.notes.minOf { it.midi }
             if (e.isChord) lastPcs = pcs
         }
-        for ((i, t) in beats.withIndex()) if (i % num == 0) {
-            val within = ev.filter { it.t >= t - 0.05 && it.t < (beats.getOrNull(i + num) ?: song.endTime) }
-            val low = (within.ifEmpty { listOfNotNull(ev.lastOrNull { it.t < t }) }).flatMap { e -> e.notes.map { it.midi } }.minOrNull() ?: continue
-            val chordHere = anchors.lastOrNull { it.first <= t + 0.05 }
-            anchors += t to (chordHere?.second ?: low)
+        // Keep the original changes separate. Appending bar anchors to the
+        // search list used to let the first bass note mask later changes.
+        val changes = anchors.toList()
+        var change = -1
+        var first = 0
+        for ((i, t) in grid.bars.withIndex()) {
+            val end = grid.bars.getOrNull(i + 1) ?: grid.end
+            while (first < ev.size && ev[first].t < t - 0.05) first++
+            while (change + 1 < changes.size && changes[change + 1].first <= t + 0.05) change++
+            val low = changes.getOrNull(change)?.second ?: run {
+                var last = first
+                while (last < ev.size && ev[last].t < end) last++
+                ev.subList(first, last).minOfOrNull { e -> e.notes.minOf { it.midi } }
+                    ?: ev.getOrNull(first - 1)?.notes?.minOf { it.midi }
+            }
+            if (low != null) anchors += t to low
         }
         val sorted = anchors.sortedBy { it.first }.distinctBy { (it.first * 100).toLong() }
         for ((k, a) in sorted.withIndex()) {
             var m = a.second; while (m > 43) m -= 12
-            val end = sorted.getOrNull(k + 1)?.first ?: song.endTime
+            val end = sorted.getOrNull(k + 1)?.first ?: grid.end
             out += SynthNotes.Note(a.first, (end - a.first) * 0.95, m, 0.85f, Voice.BASS)
         }
         return out

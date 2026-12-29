@@ -92,6 +92,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -160,23 +162,29 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
     var newBest by remember { mutableStateOf(false) }
 
     suspend fun ensureAudio(forSpeed: Float): Boolean {
-        val key = listOf(exercise.id, transpose, forSpeed, AudioSession.sampleRate)
+        fun renderKey() = listOf(exercise.id, transpose, forSpeed, AudioSession.sampleRate)
+        val key = renderKey()
         if (key == renderedKey) return true
+        renderedKey = null
+        val generation = NativeAudio.beginBacking()
         preparing = "Preparing piano guide…"
         val sp = forSpeed.toDouble()
         val res = runCatching {
             withContext(Dispatchers.Default) {
                 val band = exercise.bandSynth(sp)
                 val guide = exercise.guideSynth(sp)
-                NativeAudio.renderBacking(
-                    band.t, band.dur, band.midi, band.vel, band.voice,
+                currentCoroutineContext().ensureActive()
+                check(NativeAudio.renderBacking(
+                    generation, band.t, band.dur, band.midi, band.vel, band.voice,
                     guide.t, guide.dur, guide.midi, guide.vel, guide.voice,
                     exercise.endTime / sp, VOCAL_PREROLL_SEC,
                     null, 0, sp, 0.0,
-                )
+                ))
             }
         }
+        currentCoroutineContext().ensureActive()
         preparing = null
+        if (renderKey() != key || speed != forSpeed) return false
         if (res.isSuccess) renderedKey = key
         return res.isSuccess
     }
@@ -211,12 +219,17 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             if (NativeAudio.startVocal(clickTimes, accents, leadIn - t0, 0.45f, muteBefore, withBacking = true)) {
                 phase = SingPhase.SINGING
                 runId++
+            } else {
+                NativeAudio.stopAll()
+                android.widget.Toast.makeText(context, "Playback failed. Check your audio connection.", android.widget.Toast.LENGTH_LONG).show()
+                if (phase == SingPhase.SINGING) phase = SingPhase.PAUSED
             }
         }
     }
 
     fun finishAndCoach() {
         playJob?.cancel()
+        preparing = null
         NativeAudio.stopAll()
         waitingIndex = null
         val sp = speed.toDouble()
@@ -228,7 +241,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             total = res.notesTotal, perfect = res.notesHit, good = 0, ok = 0, partial = 0,
             wrong = (res.notesTotal - res.notesHit).coerceAtLeast(0), miss = 0, extra = 0,
             score = res.scorePct * maxOf(1, res.notesTotal), maxScore = 100 * maxOf(1, res.notesTotal),
-            bestStreak = res.notesHit, meanOffsetMs = res.meanBiasCents, chordHits = 0, chordTotal = 0,
+            bestStreak = res.notesHit, timing = null, chordHits = 0, chordTotal = 0,
         )
         newBest = progress.record(exercise.id, scoreSummary)
         phase = SingPhase.RESULTS

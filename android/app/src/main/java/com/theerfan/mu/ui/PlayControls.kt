@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.theerfan.mu.play.Judgement
 import com.theerfan.mu.song.Song
+import com.theerfan.mu.song.Timing
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -73,8 +74,8 @@ fun clock(sec: Double): String { val s = sec.coerceAtLeast(0.0).toInt(); return 
 @Composable
 fun ScrubMinimap(
     song: Song, times: DoubleArray, songTime: Double, endTime: Double, judged: Map<Int, Judgement>, loop: ClosedFloatingPointRange<Double>?,
-    onSeek: (Double) -> Unit, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit, onCommit: () -> Unit = {},
-    modifier: Modifier = Modifier,
+    onSeek: (Double) -> Unit, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit, modifier: Modifier = Modifier,
+    onCommit: () -> Unit = {},
 ) {
     val seek by rememberUpdatedState(onSeek); val setLoop by rememberUpdatedState(onLoop)
     val commit by rememberUpdatedState(onCommit)
@@ -178,7 +179,7 @@ private fun rangeOrWhole(start: Double, end: Double, songEnd: Double): ClosedFlo
  */
 @Composable
 fun PausePanel(
-    song: Song, pos: Double, speed: Float, onSpeed: (Float) -> Unit,
+    song: Song, grid: Timing.Grid, pos: Double, speed: Float, onSpeed: (Float) -> Unit,
     waitMode: Boolean, onWaitMode: (Boolean) -> Unit,
     autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
@@ -229,13 +230,9 @@ fun PausePanel(
         Text("LOOP", style = OverlineStyle)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("Off", loop == null) { onLoop(null) }
-            val bar = 60.0 / song.tempoMap.first().bpm * (song.timeSig.firstOrNull()?.num ?: 4)
-            val fourBarEnd = minOf(song.endTime, pos + 4 * bar)
-            val fourBarStart = if (fourBarEnd - pos < 2.0) maxOf(0.0, song.endTime - maxOf(4 * bar, 2.0)) else pos
-            val fourBarsActive = loop != null && abs(loop.start - fourBarStart) < 0.05 &&
-                song.sections.none { abs(it.start - loop.start) < 0.01 && abs(it.end - loop.endInclusive) < 0.01 }
-            Chip("4 bars from here", fourBarsActive) {
-                if (song.endTime >= 2.0) onLoop(fourBarStart..fourBarEnd.coerceAtLeast(minOf(song.endTime, fourBarStart + 2.0)))
+            val range = grid.fourBars(pos)
+            if (range.endInclusive > range.start) {
+                Chip("Loop 4 bars", loop == range) { onLoop(range) }
             }
             for (sec in song.sections) {
                 if (sec.end - sec.start < 1.0) continue

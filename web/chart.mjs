@@ -127,6 +127,7 @@ export function draw(canvas, state) {
   ctx.fillStyle = green;
   ctx.fill();
   let lastLabel = -80;
+  const targets = [];
   const start = Math.max(0, lowerBound(song.events, from - 4) - 1);
   for (let i = start; i < song.events.length; i++) {
     const ev = song.events[i],
@@ -173,6 +174,7 @@ export function draw(canvas, state) {
       const cap = Math.min(headWidth, width);
       const left = px, y0 = row - size / 2;
       if (left + width < inset || left >= w) continue;
+      targets.push({ left, right: left + width, top: y0, bottom: y0 + size, t: ev.t });
       if (active) box(left - 2, y0 - 2, width + 4, size + 4, size / 2 + 2, '#fafcff');
       box(left, y0, width, size, size / 2, col);
       ctx.save();
@@ -225,5 +227,14 @@ export function draw(canvas, state) {
     stamp(state.recent, left + 16, cy, 12);
     text(result.text, left + 32, cy + 1, 'white', font, 750, 'left');
   }
-  return (cursorX) => pos + (cursorX - head) / pps;
+  // The back half of a sustained fret still belongs to that fret, even when
+  // another note starts closer to the pointer on a different string.
+  return (cursorX, cursorY) => {
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const box = targets[i];
+      if (cursorX >= inset && cursorX >= box.left && cursorX <= box.right &&
+          cursorY >= box.top && cursorY <= box.bottom) return box.t;
+    }
+    return pos + (cursorX - head) / pps;
+  };
 }

@@ -1,8 +1,5 @@
 package com.theerfan.mu.song
 
-import kotlin.math.ceil
-import kotlin.math.floor
-
 /** Song-time helpers: tempo scaling, beat grid from the tempo map, metronome/count-in clicks. */
 object Timing {
     /** Seconds of quarter-note beat `beat` at 100 % tempo, from a tempo map of (beat, bpm) points. */
@@ -19,53 +16,91 @@ object Timing {
         return t + (beat - prevBeat) * 60.0 / bpm
     }
 
-    /** Beat times (seconds, 100 % tempo) from 0 up to endSec. */
-    fun beatTimes(tempoMap: List<TempoPoint>, endSec: Double): List<Double> {
-        val out = ArrayList<Double>()
-        var b = 0.0
-        while (true) {
-            val t = beatToSec(tempoMap, b)
-            if (t > endSec + 1e-6 || out.size > 20000) break
-            out += t; b += 1.0
+    // The tempo map uses quarter notes. One displayed beat is 4 / denominator
+    // quarters and its duration may change even inside a bar.
+    data class Beat(val t: Double, val inBar: Int, val count: Int, val duration: Double)
+    class Grid(val beats: List<Beat>, val end: Double) {
+        val times = DoubleArray(beats.size) { beats[it].t }
+        val bars = beats.filter { it.inBar == 0 }.map { it.t }.toDoubleArray()
+
+        fun at(pos: Double) = beats[(firstAtOrAfter(times, pos + 0.000501) - 1).coerceAtLeast(0)]
+
+        /** Complete bars, including the one under the playhead. */
+        fun fourBars(pos: Double): ClosedFloatingPointRange<Double> {
+            val first = (firstAtOrAfter(bars, pos + 0.000501) - 1).coerceAtLeast(0)
+            return bars[first]..(bars.getOrNull(first + 4) ?: end)
         }
-        return out
     }
 
-    data class Clicks(val times: DoubleArray, val accents: BooleanArray, val leadInSec: Double)
+    fun grid(song: Song): Grid {
+        val end = song.endTime
+        val map = song.tempoMap.sortedBy { it.beat }.ifEmpty { listOf(TempoPoint(0.0, 120.0)) }
+        var index = 0
+        var start = 0.0
+        var elapsed = 0.0
+        var bpm = map.first().bpm
+        fun seconds(q: Double): Double {
+            while (index < map.size && map[index].beat <= q) {
+                val point = map[index++]
+                elapsed += (point.beat - start) * 60 / bpm
+                start = point.beat
+                bpm = point.bpm
+            }
+            return elapsed + (q - start) * 60 / bpm
+        }
 
-    /**
-     * Clicks for a play-through at `speed` (1.0 = 100 %): `countInBeats` count-in clicks before 0 at the first
-     * tempo, plus (if `throughSong`) one click per beat until the end. Bar starts are accented.
-     */
-    fun clicks(song: Song, speed: Double, countInBeats: Int, throughSong: Boolean): Clicks {
-        val num = song.timeSig.firstOrNull()?.num?.coerceAtLeast(1) ?: 4
-        val beat0 = 60.0 / (song.tempoMap.minByOrNull { it.beat }?.bpm ?: 120.0) / speed
-        val times = ArrayList<Double>(); val acc = ArrayList<Boolean>()
-        for (k in countInBeats downTo 1) { times += -k * beat0; acc += (countInBeats - k) % num == 0 }
-        if (throughSong) beatTimes(song.tempoMap, song.endTime).forEachIndexed { i, t -> times += t / speed; acc += i % num == 0 }
-        return Clicks(times.toDoubleArray(), acc.toBooleanArray(), countInBeats * beat0 + 0.4)
+        val changes = song.timeSig.associateBy { it.bar }
+        val beats = ArrayList<Beat>()
+        var sig = TimeSig()
+        var bar = 0
+        var q = 0.0
+        var t = seconds(0.0)
+        // Match the native click bank. Imported chart times are rounded to ms.
+        while (beats.size < 20000) {
+            sig = changes[bar++] ?: sig
+            require(sig.num > 0 && sig.den > 0)
+            for (beat in 0 until sig.num) {
+                if (beats.size >= 20000 || (beats.isNotEmpty() && t >= end - 0.0005)) return Grid(beats, end)
+                q += 4.0 / sig.den
+                val next = seconds(q)
+                beats += Beat(t, beat, sig.num, next - t)
+                t = next
+            }
+        }
+        return Grid(beats, end)
     }
 
-    /**
-     * Clicks for a run that starts at practice time [t0] (seconds at [speed]): [countIn] clicks on the beat grid just
-     * before the first beat at/after t0, then (if [throughSong]) every beat from there on, bar starts accented.
-     * [Clicks.leadInSec] is the time from "now" to t0, so song time now = t0 − leadIn.
-     */
-    fun clicksFrom(song: Song, speed: Double, t0: Double, countIn: Int, throughSong: Boolean): Clicks {
-        val num = song.timeSig.firstOrNull()?.num?.coerceAtLeast(1) ?: 4
-        val beats = beatTimes(song.tempoMap, song.endTime).map { it / speed }.toDoubleArray()
-        val i = firstAtOrAfter(beats, t0 - 1e-6)
-        val beatLen = when {
-            beats.size >= 2 && i in 1 until beats.size -> beats[i] - beats[i - 1]
-            beats.size >= 2 -> beats[1] - beats[0]
-            else -> 60.0 / (song.tempoMap.firstOrNull()?.bpm ?: 120.0) / speed
+    data class Countdown(val firstBeat: Double, val interval: Double, val count: Int) {
+        fun remaining(time: Double) = ((firstBeat - time) / interval).coerceIn(0.0, count.toDouble())
+    }
+
+    data class Clicks(val times: DoubleArray, val accents: BooleanArray, val leadInSec: Double, val countdown: Countdown?)
+
+    fun clicks(song: Song, speed: Double, countInBeats: Int, throughSong: Boolean): Clicks =
+        clicksFrom(grid(song), speed, 0.0, countInBeats, throughSong)
+
+    /** The count-in follows the local pulse. A Wait resume has no countdown or duplicate click. */
+    fun clicksFrom(grid: Grid, speed: Double, t0: Double, countIn: Int, throughSong: Boolean, loopEnd: Double? = null): Clicks {
+        val start = if (countIn == 0) t0 + 0.02 else t0 - 0.0005 / speed
+        val i = firstAtOrAfter(grid.times, start * speed)
+        val beat = grid.beats.getOrNull(i)
+        val length = (beat ?: grid.beats.last()).duration / speed
+        val first = beat?.t?.div(speed) ?: t0
+        // Stop the click at the same exclusive boundary as the backing and scorer.
+        val stop = loopEnd?.let { firstAtOrAfter(grid.times, it - 0.0005).coerceAtLeast(i) } ?: grid.beats.size
+        val n = countIn + if (throughSong) stop - i else 0
+        val times = DoubleArray(n)
+        val accents = BooleanArray(n)
+        for (k in 0 until countIn) {
+            times[k] = first - (countIn - k) * length
+            accents[k] = k == 0
         }
-        val first = beats.getOrElse(i) { t0 }
-        val times = ArrayList<Double>(); val acc = ArrayList<Boolean>()
-        for (k in countIn downTo 1) { times += first - k * beatLen; acc += k == countIn }
-        if (throughSong) for (b in i until beats.size) { times += beats[b]; acc += b % num == 0 }
-        val leadIn = t0 - (first - countIn * beatLen) + 0.3
-        return Clicks(times.toDoubleArray(), acc.toBooleanArray(), leadIn)
+        if (throughSong) for (j in i until stop) {
+            times[countIn + j - i] = grid.times[j] / speed
+            accents[countIn + j - i] = grid.beats[j].inBar == 0
+        }
+        return if (countIn > 0) Clicks(times, accents, t0 - times.first() + 0.3, Countdown(first, length, countIn))
+        else Clicks(times, accents, 0.04, null)
     }
 
     /** Expected events for the native scorer: times scaled by speed, notes flattened. */
@@ -87,7 +122,4 @@ object Timing {
 
     // A section ends at the next section's downbeat. That attack belongs to the next section.
     fun loopEndIndex(times: DoubleArray, end: Double): Int = firstAtOrAfter(times, end - 1e-6)
-
-    fun barIndex(beat: Double, num: Int): Int = floor(beat / num).toInt()
-    fun barsFor(sec: Double, bpm: Double, num: Int): Int = ceil(sec * bpm / 60.0 / num).toInt()
 }

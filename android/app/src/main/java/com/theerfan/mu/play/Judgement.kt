@@ -32,7 +32,11 @@ data class Judgement(
         NoteResult.EARLY -> "Early · ${abs(dtMs).roundToInt()} ms"
         NoteResult.LATE -> "Late · ${dtMs.roundToInt()} ms"
         NoteResult.OCTAVE -> "Octave off"
-        NoteResult.WRONG -> if (chord) "Wrong chord" else "Wrong note"
+        NoteResult.WRONG -> when {
+            chord -> "Wrong chord"
+            detMidi < 0 -> "No clear pitch"
+            else -> "Wrong note"
+        }
         NoteResult.MISSED -> "Missed"
         NoteResult.EXTRA -> "Extra note"
         NoteResult.MATCHED -> "Matched"
@@ -88,11 +92,14 @@ fun feedback(j: Judgement, expectedMidi: List<Int>?): String {
     }
 }
 
+data class HitTiming(val early: Int, val onTime: Int, val late: Int, val meanMs: Float, val meanDistanceMs: Float)
+
 data class Summary(
     val total: Int, val perfect: Int, val good: Int, val ok: Int, val partial: Int, val wrong: Int, val miss: Int, val extra: Int,
-    val score: Int, val maxScore: Int, val bestStreak: Int, val meanOffsetMs: Float?, val chordHits: Int, val chordTotal: Int,
+    val score: Int, val maxScore: Int, val bestStreak: Int, val timing: HitTiming?, val chordHits: Int, val chordTotal: Int,
+    val matched: Int = 0, val skipped: Int = 0,
 ) {
-    val hits get() = perfect + good + ok
+    val hits get() = perfect + good + ok + matched
     val accuracyPct get() = if (total == 0) 0f else 100f * hits / total
 }
 
@@ -100,21 +107,27 @@ data class Summary(
 fun summarize(js: List<Judgement>, total: Int, isChord: (Int) -> Boolean): Summary {
     val byIndex = HashMap<Int, Judgement>()
     var extra = 0
-    for (j in js) if (j.kind == Kind.EXTRA) extra++ else if (j.index >= 0 && j.index !in byIndex) byIndex[j.index] = j
+    for (j in js) if (j.kind == Kind.EXTRA) extra++ else if (j.index in 0 until total && j.index !in byIndex) byIndex[j.index] = j
     var streak = 0; var best = 0
     for (i in 0 until total) {
         val j = byIndex[i]
         if (j != null && j.kind == Kind.HIT) { streak++; best = maxOf(best, streak) } else streak = 0
     }
     val hits = byIndex.values.filter { it.kind == Kind.HIT }
-    val timed = byIndex.values.filter { it.kind == Kind.HIT || it.kind == Kind.PARTIAL || it.kind == Kind.WRONG }
+    val timed = hits.filterNot { it.untimed }
+    val skipped = byIndex.values.count { it.result == NoteResult.SKIPPED }
     return Summary(
         total = total,
-        perfect = hits.count { it.grade == Grade.PERFECT }, good = hits.count { it.grade == Grade.GOOD }, ok = hits.count { it.grade == Grade.OK },
+        perfect = timed.count { it.grade == Grade.PERFECT }, good = timed.count { it.grade == Grade.GOOD }, ok = timed.count { it.grade == Grade.OK },
         partial = byIndex.values.count { it.kind == Kind.PARTIAL }, wrong = byIndex.values.count { it.kind == Kind.WRONG },
-        miss = total - byIndex.values.count { it.kind != Kind.MISS },
+        matched = hits.size - timed.size, skipped = skipped,
+        miss = total - byIndex.values.count { it.kind != Kind.MISS } - skipped,
         extra = extra, score = byIndex.values.sumOf { points(it) }, maxScore = 100 * total, bestStreak = best,
-        meanOffsetMs = if (timed.isEmpty()) null else timed.map { it.dtMs }.average().toFloat(),
+        timing = if (timed.isEmpty()) null else HitTiming(
+            timed.count { it.result == NoteResult.EARLY }, timed.count { it.result == NoteResult.ON_TIME },
+            timed.count { it.result == NoteResult.LATE }, timed.map { it.dtMs }.average().toFloat(),
+            timed.map { abs(it.dtMs) }.average().toFloat(),
+        ),
         chordHits = hits.count { isChord(it.index) }, chordTotal = (0 until total).count(isChord),
     )
 }

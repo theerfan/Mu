@@ -28,6 +28,14 @@ class BackingTest {
         assertEquals(0, bass.first { it.t >= firstC.t - 0.01 }.midi % 12)
     }
 
+    @Test fun generatedBassFollowsChangesEvenAcrossEmptyBars() {
+        val chord = etude.events.first { it.isChord }
+        val next = chord.copy(t = 2.0, notes = chord.notes.map { it.copy(midi = it.midi + 2) })
+        val song = etude.copy(events = listOf(chord.copy(t = 0.0), next))
+        val bass = BackingBuilder.groove(song).filter { it.voice == Voice.BASS }
+        assertEquals(next.notes.minOf { it.midi } % 12, bass.first { it.t == 3.0 }.midi % 12)
+    }
+
     @Test fun ownPartsReplaceTheGrooveAndScaleWithSpeed() {
         val s = etude.copy(backing = BackingInfo(parts = listOf(BackingPart("Bass", "bass", listOf(listOf(1.0, 0.5, 33.0, 0.9))))))
         val b = BackingBuilder.band(s, 0.5)

@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -140,7 +141,7 @@ fun ChunkyButton(
     Box(modifier.height(height).clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)) {
         Box(Modifier.matchParentSize().padding(top = lipH).clip(shape).background(if (enabled) lip else MuColors.surface))
         Box(
-            Modifier.fillMaxWidth().height(height - lipH).offset(y = sink).clip(shape)
+            Modifier.fillMaxWidth().height(height - lipH).offset { IntOffset(0, sink.roundToPx()) }.clip(shape)
                 .background(Brush.verticalGradient(listOf(lerp(face, Color.White, 0.18f), face))),
             contentAlignment = Alignment.Center,
         ) {

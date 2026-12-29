@@ -11,6 +11,8 @@
 using mu::AudioEngine;
 namespace {
 std::mutex gMutex;  // serialises UI commands (not used by the audio or analysis threads)
+// Reserve a generation before decoding. An older worker must never replace a newer track.
+jlong backingGeneration = 0;  // guarded by gMutex
 AudioEngine& eng() { static AudioEngine instance; return instance; }
 constexpr int kJudgementFloats = 10;
 void packJudgements(JNIEnv* env, jfloatArray out, const mu::Judgement* j, int n) {
@@ -50,7 +52,7 @@ FN(jboolean, captureInfo)(JNIEnv* env, jobject, jfloatArray out) {
 }
 FN(jboolean, start)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); return eng().start(); }
 FN(void, stop)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().stop(); }
-FN(void, close)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().close(); }
+FN(void, close)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); ++backingGeneration; eng().close(); }
 
 FN(void, status)(JNIEnv* env, jobject, jdoubleArray out) {
   std::lock_guard<std::mutex> l(gMutex);
@@ -206,15 +208,24 @@ FN(jint, finishPlay)(JNIEnv* env, jobject, jfloatArray out) {
 // Renders the band (synth notes, or a decoded recording brought to the engine rate and practice tempo) and the
 // guide (your part on a plucked string) and hands both to the engine. Does all heavy work WITHOUT holding gMutex
 // so UI commands (pause/stop/close) never block.
-FN(void, renderBacking)(JNIEnv* env, jobject, jdoubleArray bT, jdoubleArray bDur, jintArray bMidi, jfloatArray bVel, jintArray bVoice,
+FN(jlong, beginBacking)(JNIEnv*, jobject) {
+  std::lock_guard<std::mutex> l(gMutex);
+  return ++backingGeneration;
+}
+FN(jboolean, renderBacking)(JNIEnv* env, jobject, jlong generation, jdoubleArray bT, jdoubleArray bDur, jintArray bMidi, jfloatArray bVel, jintArray bVoice,
                         jdoubleArray gT, jdoubleArray gDur, jintArray gMidi, jfloatArray gVel, jintArray gVoice, jdouble lengthSec, jdouble prerollSec,
                         jshortArray pcm, jint pcmRate, jdouble speed, jdouble recStartSec) {
-  const int sr = eng().sampleRate();
-  if (sr <= 0) return;
+  int sr;
+  {
+    std::lock_guard<std::mutex> l(gMutex);
+    if (generation != backingGeneration) return JNI_FALSE;
+    sr = eng().sampleRate();
+  }
+  if (sr <= 0) return JNI_FALSE;
   // The renderer allocates full-length PCM tracks. Avoid an unbounded allocation on corrupt input.
   if (!std::isfinite(lengthSec) || lengthSec < 0 || (lengthSec + prerollSec + 2.0) * sr > 96000000.0) {
     env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Track too long to render at this speed");
-    return;
+    return JNI_FALSE;
   }
   const long long len = std::max<long long>(sr, (long long)((lengthSec + prerollSec + 2.0) * sr));
   auto notes = [&](jdoubleArray t, jdoubleArray d, jintArray m, jfloatArray v, jintArray voice, mu::Voice def) {
@@ -259,7 +270,9 @@ FN(void, renderBacking)(JNIEnv* env, jobject, jdoubleArray bT, jdoubleArray bDur
     guide = mu::toInt16(g, 0.8f);
   }
   std::lock_guard<std::mutex> l(gMutex);
+  if (generation != backingGeneration) return JNI_FALSE;
   eng().setBacking(std::move(band), std::move(guide), prerollSec);
+  return JNI_TRUE;
 }
 
 FN(void, setBackingGains)(JNIEnv*, jobject, jfloat band, jfloat guide) { eng().setBackingGains(band, guide); }

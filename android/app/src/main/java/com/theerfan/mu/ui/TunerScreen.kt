@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
+import com.theerfan.mu.song.Song
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.cos
@@ -63,6 +64,8 @@ import kotlin.math.sin
 
 /** Tuner state helpers (pure, unit-tested). */
 object TunerMath {
+    fun targets(song: Song?) = song?.let { s -> s.tuning.map { it + s.capo } } ?: Song.STANDARD_TUNING
+
     /** Nearest note and deviation in cents. */
     fun nearest(hz: Double): Pair<Int, Double> { val m = Notes.hzToMidi(hz); val n = m.roundToInt(); return n to (m - n) * 100 }
     fun centsFrom(hz: Double, targetMidi: Int) = (Notes.hzToMidi(hz) - targetMidi) * 100.0
@@ -81,7 +84,10 @@ object TunerMath {
 }
 
 @Composable
-fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
+fun TunerScreen(
+    hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit,
+    song: Song? = null, session: Pair<Boolean, String?>? = null,
+) {
     MuScreen {
         var locked by rememberSaveable { mutableStateOf<Int?>(null) }
         MuTopBar("Tuner", onBack) {
@@ -91,12 +97,16 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
         }
         if (!hasMic) { MicNeeded(requestMic); return@MuScreen }
         KeepScreenOn()
-        val (ready, error) = rememberAudio(true)
+        // Song setup already owns the USB stream. Keep the same connection while tuning.
+        val (ready, error) = session ?: rememberAudio(true)
+        val tuning = remember(song) { TunerMath.targets(song) }
+        val name = song?.tuningLabel ?: "Standard"
+        val label = if (song != null && song.capo > 0) "$name · capo ${song.capo}" else name
         var freq by remember { mutableFloatStateOf(0f) }
         var level by remember { mutableFloatStateOf(-100f) }
         var voiced by remember { mutableStateOf(false) }
         var holding by remember { mutableStateOf(false) }
-        LaunchedEffect(ready, locked) {
+        LaunchedEffect(ready, locked, tuning) {
             voiced = false
             holding = false
             level = -100f
@@ -121,17 +131,15 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
             }
         }
         if (error != null) Banner(error, MuColors.wrong, Modifier.padding(horizontal = 20.dp))
-        TunerDisplay(freq.toDouble(), voiced && ready, holding, level, ready, locked) { locked = it }
+        TunerDisplay(freq.toDouble(), voiced && ready, holding, level, ready, locked, tuning, label) { locked = it }
     }
 }
 
-private val TUNING = listOf(40, 45, 50, 55, 59, 64)
-
 @Composable
-private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level: Float, ready: Boolean, locked: Int?, onLock: (Int) -> Unit) {
+private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level: Float, ready: Boolean, locked: Int?, tuning: List<Int>, tuningLabel: String, onLock: (Int) -> Unit) {
     val note = if (voiced) TunerMath.nearest(freq).first else -1
-    val near = locked ?: if (voiced) TunerMath.nearestString(freq, TUNING) else -1
-    val midi = TUNING.getOrNull(near)
+    val near = locked ?: if (voiced) TunerMath.nearestString(freq, tuning) else -1
+    val midi = tuning.getOrNull(near)
     val cents = if (voiced && midi != null) TunerMath.centsFrom(freq, midi) else 0.0
     val inTune = voiced && !holding && abs(cents) <= 5
     val target = when { !voiced || holding -> MuColors.textMuted; inTune -> MuColors.perfect; abs(cents) <= 15 -> MuColors.ok; else -> MuColors.wrong }
@@ -139,7 +147,7 @@ private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level:
     val needle by animateFloatAsState(if (voiced) cents.coerceIn(-50.0, 50.0).toFloat() else 0f, spring(dampingRatio = 0.7f, stiffness = 120f), label = "needle")
     val status = when {
         !ready -> "Check audio"
-        !voiced -> if (locked == null) "Play one string" else "Play string ${6 - locked}"
+        !voiced -> if (locked == null) "Play one string" else "Play string ${tuning.size - locked}"
         holding -> "Last reading"
         inTune -> "In tune"
         abs(cents) > 250 -> "Check the string"
@@ -164,16 +172,16 @@ private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level:
             Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (locked == null) "Standard · tap a string" else "String ${6 - locked} · ${Notes.midiName(TUNING[locked])}",
+                    Text(if (locked == null) "$tuningLabel · tap a string" else "String ${tuning.size - locked} · ${Notes.midiName(tuning[locked])}",
                         color = MuColors.text, fontWeight = FontWeight.Bold)
                     if (locked != null) {
-                        val hz = Notes.midiToHz(TUNING[locked].toDouble()).toFloat()
+                        val hz = Notes.midiToHz(tuning[locked].toDouble()).toFloat()
                         TextButton(enabled = ready, onClick = { NativeAudio.playTone(hz, 0.8f, 0.12f) }) {
                             Text("▶ %.1f Hz".format(hz), color = MuColors.cyan)
                         }
                     }
                 }
-                Headstock(near, inTune, onLock)
+                Headstock(tuning, near, inTune, onLock)
                 LevelMeter(level)
                 Text(if (ready) AudioSession.route.input?.label ?: "System input" else "Input inactive",
                     color = MuColors.textDim, fontSize = 13.sp, maxLines = 1)
@@ -223,12 +231,13 @@ private fun Dial(width: androidx.compose.ui.unit.Dp, needle: Float, color: Color
 
 /** Tap either bank of pegs to lock one target, even when the pitch crosses another note. */
 @Composable
-private fun Headstock(near: Int, inTune: Boolean, onLock: (Int) -> Unit) {
-    // pegs: left column top→bottom D A E, right column G B e (index into TUNING)
-    val left = listOf(2, 1, 0); val right = listOf(3, 4, 5)
+private fun Headstock(tuning: List<Int>, near: Int, inTune: Boolean, onLock: (Int) -> Unit) {
+    val split = (tuning.size + 1) / 2
+    val left = (0 until split).reversed()
+    val right = split until tuning.size
     Row(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in left) StringPeg(i, near == i, inTune, onLock) }
-        Canvas(Modifier.weight(1f).height(166.dp).padding(horizontal = 14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in left) StringPeg(tuning, i, near == i, inTune, onLock) }
+        Canvas(Modifier.weight(1f).height((58 * split - 6).dp).padding(horizontal = 14.dp)) {
             val w = size.width; val h = size.height
             val body = Path().apply {
                 moveTo(w * 0.32f, h); lineTo(w * 0.68f, h)
@@ -241,29 +250,30 @@ private fun Headstock(near: Int, inTune: Boolean, onLock: (Int) -> Unit) {
             drawPath(body, Color(0x33FFFFFF), style = Stroke(2f))
             // nut and strings running to the pegs
             drawRoundRect(Color(0xFFE8E8EA), Offset(w * 0.3f, h * 0.9f), Size(w * 0.4f, 6f), CornerRadius(3f))
-            for (k in 0 until 6) {
-                val peg = if (k < 3) left.indexOf(k) else right.indexOf(k)
-                val px = if (k < 3) w * 0.2f else w * 0.8f; val py = h * (0.17f + peg * 0.3f)
-                val sx = w * (0.36f + k * 0.056f)
+            for (k in tuning.indices) {
+                val peg = if (k < split) (split - 1 - k).toFloat() else k - split + (split - right.count()) * 0.5f
+                val px = if (k < split) w * 0.2f else w * 0.8f
+                val py = h * (0.5f + peg) / split
+                val sx = w * (0.33f + 0.34f * (k + 0.5f) / tuning.size)
                 val lit = k == near
-                val col = if (lit) (if (inTune) MuColors.perfect else MuColors.strings[5 - k]) else Color.White.copy(alpha = 0.35f)
+                val col = if (lit) (if (inTune) MuColors.perfect else MuColors.strings[(tuning.lastIndex - k) % MuColors.strings.size]) else Color.White.copy(alpha = 0.35f)
                 drawLine(col, Offset(sx, h), Offset(sx, h * 0.9f), strokeWidth = if (lit) 4f else 2f)
                 drawLine(col, Offset(sx, h * 0.9f), Offset(px, py), strokeWidth = if (lit) 4f else 2f)
                 drawCircle(Color(0xFFC9CBD0), 7.dp.toPx(), Offset(px, py))
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in right) StringPeg(i, near == i, inTune, onLock) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in right) StringPeg(tuning, i, near == i, inTune, onLock) }
     }
 }
 
 @Composable
-private fun StringPeg(i: Int, active: Boolean, inTune: Boolean, onLock: (Int) -> Unit) {
-    val lane = MuColors.strings[5 - i]
+private fun StringPeg(tuning: List<Int>, i: Int, active: Boolean, inTune: Boolean, onLock: (Int) -> Unit) {
+    val lane = MuColors.strings[(tuning.lastIndex - i) % MuColors.strings.size]
     val bg = when { active && inTune -> MuColors.perfect; active -> lane; else -> MuColors.surfaceHi }
-    val label = Notes.midiName(TUNING[i])
+    val label = Notes.midiName(tuning[i])
     Box(Modifier.size(52.dp).clip(CircleShape).background(bg)
         .border(2.dp, if (active) Color.White.copy(alpha = 0.6f) else lane.copy(alpha = 0.5f), CircleShape)
-        .semantics { contentDescription = "String ${6 - i}, $label"; selected = active }
+        .semantics { contentDescription = "String ${tuning.size - i}, $label"; selected = active }
         .clickable(role = Role.Button) { onLock(i) }, contentAlignment = Alignment.Center) {
         Text(label, color = if (active) MuColors.onPrimary else Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
     }

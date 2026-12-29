@@ -7,7 +7,7 @@ import { devicePanel } from './devices.mjs';
 import { recordingSong, waveform } from './recording.mjs';
 import { icon } from './icons.mjs';
 import { cover, draw } from './chart.mjs';
-import { noteResult } from './feedback.mjs';
+import { noteResult, timingSummary } from './feedback.mjs';
 
 const $ = (id) => document.getElementById(id);
 const pressed = (id, value) => $(id).setAttribute('aria-pressed', String(value));
@@ -59,9 +59,9 @@ function feedback(message = '', bad = false) {
   $('feedback').classList.toggle('bad', bad);
 }
 let resultTimer;
-function mark(i, correct, result) {
+function mark(i, correct, result, offset) {
   state.hits += Number(correct) - Number(state.marks.get(i)?.correct ?? false);
-  const mark = { correct, result };
+  const mark = { correct, result, offset };
   state.marks.set(i, mark);
   if (result && !state.voice) {
     state.recent = mark;
@@ -174,8 +174,8 @@ function choose(song) {
     b.textContent = s.name;
     b.dataset.start = s.t;
     b.onclick = () => {
-      if (state.loop) setLoop(s);
-      seek(s.t);
+      if (state.loop) applyLoop(s);
+      else seek(s.t);
     };
     $('sections').append(b);
     if (s.t > 0) {
@@ -313,6 +313,7 @@ async function play(lead = true) {
       start: pos,
       held: false,
       firstBeat: length,
+      count,
       recordingStarted: false,
       hits: 0,
     };
@@ -384,7 +385,9 @@ function frame() {
     return;
   }
   if (t < run.start) {
-    feedback('Count in · ' + Math.ceil((run.start - t) / state.speed / run.firstBeat));
+    // Audio startup has a short buffer even with the count-in disabled.
+    const left = Math.ceil((run.start - t) / state.speed / run.firstBeat);
+    if (run.count) feedback('Count in · ' + Math.min(left, run.count));
     run.counting = true;
   } else if (run.counting) {
     feedback();
@@ -416,6 +419,9 @@ function complete() {
   $('stats').textContent = total
     ? hits + ' of ' + total + ' targets matched (' + Math.round((hits / total) * 100) + '%).'
     : state.song.title + ' · ' + time(state.song.end);
+  const timing = timingSummary(state.marks);
+  $('timingStats').textContent = timing;
+  $('timingStats').hidden = !timing;
   $('resultsDlg').showModal();
 }
 function hold() {
@@ -453,7 +459,8 @@ function advance(ok) {
     if (run === finished) complete();
   }, 700);
 }
-function mismatch(midi, missing, extra) {
+function mismatch(midi, missing, extra, notes) {
+  if (notes.length === 1) return midi < 0 ? 'No clear pitch' : 'Heard ' + noteName(midi) + ' · want ' + noteName(notes[0].midi);
   if (midi >= 0) return 'Heard ' + noteName(midi);
   return (
     [missing >= 0 ? 'Missing ' + pcs[missing] : '', extra >= 0 ? 'Extra ' + pcs[extra] : '']
@@ -467,9 +474,10 @@ function judge(n) {
     const [index, kind, grade, dt, midi, missing, extra] = rows.subarray(k * 8, k * 8 + 7);
     if (index < 0) continue;
     const i = run.base + index;
-    const result = noteResult(kind, grade, dt, state.song.events[i].notes.length > 1);
-    mark(i, kind === 0, result);
-    feedback(kind === 2 ? mismatch(midi, missing, extra) : result.text, kind !== 0);
+    const notes = state.song.events[i].notes;
+    const result = noteResult(kind, grade, dt, notes.length > 1, false, midi);
+    mark(i, kind === 0, result, dt);
+    feedback(kind === 2 ? mismatch(midi, missing, extra, notes) : result.text, kind !== 0);
   }
 }
 function micBlock(block) {
@@ -500,7 +508,7 @@ function micBlock(block) {
     else if (core.listen(samples.length)) {
       const [matched, midi, missing, extra] = audio.rows(1);
       if (matched) advance(true);
-      else if (time > run.since + 0.18) feedback(mismatch(midi, missing, extra), true);
+      else if (time > run.since + 0.18) feedback(mismatch(midi, missing, extra, state.song.events[run.next].notes), true);
     }
     return;
   }
@@ -567,6 +575,13 @@ function stopMic() {
   if (audio.mic && run) pause();
   audio.disconnect();
   core.resetTuner();
+  if ($('tuneDlg').open) {
+    lastPitchTime = -Infinity;
+    $('pitch').textContent = '—';
+    $('pitch').style.color = '';
+    $('cents').textContent = 'Input off';
+    $('needle').style.left = '50%';
+  }
   syncMic();
 }
 async function startMic() {
@@ -663,9 +678,11 @@ function applyLoop(s) {
     );
     return;
   }
+  const resume = !!run;
+  if (resume) pause(); // Replace both the scheduled audio and the old scoring boundary.
   $('loopDlg').close();
   setLoop(s);
-  if (s) seek(s.t, false);
+  if (s || resume) seek(s?.t ?? state.pos, resume);
   else render();
 }
 async function loadFile(file) {
@@ -753,7 +770,8 @@ $('seek').onchange = () => {
   if (resume) play(false);
 };
 $('chart').onclick = (e) => {
-  const t = positionAt(e.clientX - $('chart').getBoundingClientRect().left);
+  const rect = $('chart').getBoundingClientRect();
+  const t = positionAt(e.clientX - rect.left, e.clientY - rect.top);
   if (state.song.file) {
     seek(t);
     return;

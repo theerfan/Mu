@@ -41,6 +41,7 @@ await page.addInitScript(() => {
         if (audio.deviceId?.exact) Object.defineProperty(track, 'getSettings', {
           value: () => ({ deviceId: audio.deviceId.exact }),
         });
+        window.testStream = destination.stream;
         return destination.stream;
       },
     },
@@ -65,6 +66,14 @@ const file = async (name) => {
 try {
   await page.goto(new URL('../../dist/Mu.html', import.meta.url).href);
   await wait('title', 'Exercise 1');
+  // Near the end of a sustained low E, the next note is closer in time.
+  const { width, height } = await page.locator('#chart').boundingBox();
+  const head = 64 + Math.min(width * 0.22, 245);
+  const pps = Math.max(105, Math.min(230, (width - head) / 7.25));
+  await click('next');
+  await click('prev');
+  await page.locator('#chart').click({ position: { x: head + 0.52 * pps, y: height - 32 } });
+  assert.equal(await page.locator('#seek').inputValue(), '0');
   await click('settings');
   await page.locator('#count').selectOption('0');
   await click('done');
@@ -88,8 +97,9 @@ try {
   await page.waitForTimeout(1250);
   assert.equal(await page.locator('#play').getAttribute('aria-label'), 'Pause');
   assert.ok(+(await page.locator('#seek').inputValue()) <= 5.85);
-  await click('play');
   await click('clearLoop');
+  await page.waitForFunction(() => +document.querySelector('#seek').value > 6.1);
+  await click('play');
   assert.equal(await page.evaluate(() => window.requests), 0);
   console.log('PASS playback, speed, section, steps and loop without mic');
   await file('exercise2.gp5');
@@ -140,6 +150,7 @@ try {
   await click('play');
   await wait('feedback', 'Matched');
   await wait('stats', '1 of 1');
+  assert.ok(await page.locator('#timingStats').isHidden());
   await close();
   await click('sing');
   await click('play');
@@ -171,8 +182,10 @@ try {
   await click('deviceDone');
   await click('tuner');
   await wait('pitch', 'E2');
+  await page.evaluate(() => window.testStream.getAudioTracks()[0].dispatchEvent(new Event('ended')));
+  await wait('cents', 'Input off');
+  assert.equal(await text('pitch'), '—');
   await close();
-  await click('mic');
   await wait('mic', 'Mic off');
   console.log('PASS interface selection, detection gain, input meter and right-channel E2');
   await page.setViewportSize({ width: 1120, height: 740 });

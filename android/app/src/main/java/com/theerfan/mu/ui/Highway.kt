@@ -134,7 +134,7 @@ const val HIGHWAY_LOOKAHEAD_SEC = 2.2f
  */
 @Composable
 fun Highway(
-    song: Song, speed: Double, times: DoubleArray, beatTimes: DoubleArray, barEvery: Int, songTime: Double,
+    song: Song, speed: Double, times: DoubleArray, beatTimes: DoubleArray, grid: Timing.Grid, songTime: Double,
     judged: Map<Int, Judgement>, modifier: Modifier = Modifier, waitingIndex: Int? = null, latest: Judgement? = null,
 ) {
     val measurer = rememberTextMeasurer()
@@ -171,9 +171,6 @@ fun Highway(
     val stringLabels = remember(song, measurer) {
         val style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
         song.stringLabels().map { measurer.measure(it, style) }
-    }
-    val capoLabel = remember(song.capo, measurer) {
-        if (song.capo > 0) measurer.measure("CAPO ${song.capo}", TextStyle(color = Color(0xFFE7FF8A), fontSize = 10.sp, fontWeight = FontWeight.Black)) else null
     }
     val strings = song.stringCount
     val denseGap = remember(times) {
@@ -247,7 +244,7 @@ fun Highway(
         var b = Timing.firstAtOrAfter(beatTimes, tMin)
         while (b < beatTimes.size && beatTimes[b] <= tMax) {
             val x = u(beatTimes[b])
-            val bar = b % barEvery == 0
+            val bar = grid.beats[b].inBar == 0
             if (x > gutterW && x < w + 2f) {
                 drawLine(
                     Color.White.copy(alpha = if (bar) 0.30f else 0.10f),
@@ -348,16 +345,7 @@ fun Highway(
             val y = sy(s)
             drawText(layout, topLeft = Offset((gutterW - layout.size.width) / 2f, y - layout.size.height / 2f))
         }
-        capoLabel?.let { cl ->
-            val padX = 6.dp.toPx()
-            val padY = 2.dp.toPx()
-            val bx = 4.dp.toPx()
-            val by = boardTop - cl.size.height - padY * 2f - 4.dp.toPx()
-            if (by > 4.dp.toPx()) {
-                drawRoundRect(Color(0xCC15171A), Offset(bx, by), Size(cl.size.width + padX * 2f, cl.size.height + padY * 2f), CornerRadius(6.dp.toPx()))
-                drawText(cl, topLeft = Offset(bx + padX, by + padY))
-            }
-        }
+
 
         drawChordCards(chords, songTime, times, strings, cardTitle, fretNums, boardTop, nowU)
         if (latest != null && resultText != null) drawResultLabel(latest, resultText, nowU, boardTop)

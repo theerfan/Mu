@@ -80,17 +80,16 @@ On the phone either tap **Import a song** (file picker, end of the song list), o
 Drive, a chat app) and pick Mu. Imported songs live in app storage; delete them with the bin icon.
 
 ## Play screen
-Play runs full screen and works best in landscape. Tap the highway (or press Back) to **pause**: resume, change the tempo, loop a
-section ("4 bars from here" or any named section), restart, or see the results so far. While paused, tap the minimap or
-drag its dot to move anywhere in the song; with a loop set, drag its blue handles to resize it. The **−/+ tempo**
-control in the top bar works while playing: the run picks up from the same spot at the new tempo after a short
-count-in. Runs that seek or loop are scored as a practice run (only the notes you played; no best score saved).
+Tap **Tune for song** in setup to use the chart’s open strings. If a capo is specified, put it on first.
+The tuner adjusts the targets for that fret. The home tuner stays in standard tuning.
 
-A tab-style highway: one lane per string (high e on top), fret numbers on the notes, chord names above, beat/bar
-lines, and the timing line at the left. Notes turn green (perfect ±40 ms), light green (good ±80 ms), yellow
-(ok ±130 ms), orange (octave off), red (wrong) or grey (missed). The big line above the highway gives the latest
-result: "Late 52 ms", "Wrong note: D3 (want A2)", "Wrong chord: missing B, extra C#". Results at the end: score,
-accuracy, grade counts, best streak, chord hits, and your average timing offset.
+Tap the fretboard or press Back to pause. Use the timeline below the pause panel to jump to a note or drag
+from either end to set a loop. **Loop 4 bars** starts at the beginning of the current bar and follows meter
+and tempo changes. You can also choose a named section. Change speed from 40% to 150% in setup or during play.
+
+The results show early, on-time and late hits, plus the average distance from the beat. A note within 40 ms
+counts as on time. Wait mode shows matches and skips separately. Seeking, looping and Wait mode count as
+practice and leave personal bests unchanged. If you missed every note, tap **Check audio** to test the input.
 
 ## How it works
 ```
@@ -111,7 +110,7 @@ UI (Compose, every frame): song time from the output timestamp, polls judgements
   (median of 3 frames, 40 ms after the attack): exact = hit, ±12/24 = octave (half points), else wrong. Chords:
   `gdsp::ChordVerifier` strict mode on 60 ms–0.8 s after the onset with the pre-onset spectrum subtracted; its
   weakest expected pitch class and strongest extra pitch class become "missing"/"extra" feedback. Events with no
-  onset become misses ~1 s later; onsets near no event count as extras (no penalty).
+  onset become misses after the timing window and detection grace period. Extra attacks carry no penalty.
 * The C++ core (`core/`, `dsp/`) has no Android dependencies, so an iOS shell only needs its own audio I/O and UI.
 
 ## Tests

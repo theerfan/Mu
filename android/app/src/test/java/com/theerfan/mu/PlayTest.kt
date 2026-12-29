@@ -7,6 +7,7 @@ import com.theerfan.mu.play.feedback
 import com.theerfan.mu.play.stars
 import com.theerfan.mu.play.summarize
 import com.theerfan.mu.ui.TunerMath
+import com.theerfan.mu.song.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,7 +50,8 @@ class PlayTest {
         assertEquals("On time", perfect.resultText(false))
         assertEquals("Early · 47 ms", j(Kind.HIT, Grade.GOOD, 3, -46.6f).resultText(false))
         assertEquals("Late · 112 ms", j(Kind.HIT, Grade.OK, 0, 112.2f).resultText(true))
-        val wrong = j(Kind.WRONG, Grade.PERFECT, 3)
+        val wrong = j(Kind.WRONG, Grade.PERFECT, 3, det = 50)
+        assertEquals("No clear pitch", wrong.copy(detMidi = -1).resultText(false))
         assertEquals("Wrong note", wrong.resultText(false))
         assertEquals("Wrong chord", wrong.resultText(true))
         assertEquals("Octave off", j(Kind.PARTIAL, Grade.GOOD, 0).resultText(false))
@@ -57,6 +59,32 @@ class PlayTest {
         assertEquals("Missed", miss.resultText(false))
         assertEquals("Matched", perfect.copy(untimed = true).resultText(false))
         assertEquals("Skipped", miss.copy(untimed = true).resultText(false))
+    }
+
+    @Test fun opposingOffsetsAndUntimedTargetsDoNotFakePerfectTiming() {
+        val late = j(Kind.HIT, Grade.GOOD, 1, 80f)
+        val wait = listOf(j(Kind.HIT, Grade.PERFECT, 0), j(Kind.MISS, Grade.NONE, 1)).map { it.copy(untimed = true) }
+        val s = summarize(wait, 2) { false }
+        assertEquals(null, s.timing)
+        assertEquals(0, s.perfect)
+        assertEquals(1, s.matched)
+        assertEquals(1, s.skipped)
+        assertEquals(0, s.miss)
+        assertEquals(50f, s.accuracyPct, 0f)
+        val mix = listOf(late.copy(index = 0, dtMs = -80f), late, j(Kind.WRONG, Grade.OK, 2, 100f), wait.first().copy(index = 3))
+        val timing = summarize(mix, 4) { false }.timing!!
+        assertEquals(0f, timing.meanMs, 0f)
+        assertEquals(80f, timing.meanDistanceMs, 0f)
+        assertEquals(1, timing.early)
+        assertEquals(1, timing.late)
+        assertEquals(0, timing.onTime)
+    }
+
+    @Test fun songTunerUsesSoundingOpenStringsWithoutChangingTheHomeTuner() {
+        val drop = Song(tuning = listOf(38, 45, 50, 55, 59, 64))
+        assertEquals(38, TunerMath.targets(drop).first())
+        assertEquals(listOf(40, 47, 52, 57, 61, 66), TunerMath.targets(drop.copy(capo = 2)))
+        assertEquals(Song.STANDARD_TUNING, TunerMath.targets(null))
     }
 
     @Test fun tunerMath() {

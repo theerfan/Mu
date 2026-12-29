@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /** Song JSON (schema 1) as written by importer/mu-import.mjs; see ARCHITECTURE.md §6. */
 @Serializable
@@ -81,13 +80,13 @@ data class SongEvent(
     val isChord: Boolean get() = notes.size >= 2
     /** Technique names, e.g. "hammer", "bend", "strum_down" (objects contribute their "type"). */
     val techNames: List<String>
-        get() = tech.mapNotNull {
-            when (it) {
-                is JsonPrimitive -> it.contentOrNull
-                is JsonObject -> it["type"]?.jsonPrimitive?.contentOrNull
-                else -> null
-            }
-        }
+        get() = tech.mapNotNull(::techName)
+}
+
+internal fun techName(value: JsonElement): String? = when (value) {
+    is JsonPrimitive -> value.contentOrNull
+    is JsonObject -> (value["type"] as? JsonPrimitive)?.contentOrNull
+    else -> null
 }
 
 class SongFormatException(message: String) : Exception(message)
@@ -105,6 +104,7 @@ object SongParser {
         if (song.schema != 1) throw SongFormatException("Unsupported schema ${song.schema} (expected 1)")
         if (song.events.isEmpty()) throw SongFormatException("Song has no events")
         if (song.tuning.isEmpty() || song.tuning.any { it !in 0..127 }) throw SongFormatException("Bad tuning")
+        if (song.capo !in 0..24) throw SongFormatException("Invalid capo fret")
         if (song.tempoMap.isEmpty() || song.tempoMap.any { !it.bpm.isFinite() || it.bpm <= 0 || !it.beat.isFinite() || it.beat < 0 })
             throw SongFormatException("Bad tempo map")
         if (song.timeSig.any { it.num !in 1..64 || it.den !in 1..64 || it.bar < 0 })
@@ -117,9 +117,30 @@ object SongParser {
             if (e.notes.isEmpty()) throw SongFormatException("Event $i has no notes")
             e.notes.forEach { n ->
                 if (n.string !in 1..song.stringCount) throw SongFormatException("Event $i: string ${n.string} outside 1..${song.stringCount}")
+                if (n.fret !in 0..99) throw SongFormatException("Event $i has an invalid fret")
                 if (n.midi !in 20..110) throw SongFormatException("Event $i: MIDI ${n.midi} out of range")
             }
         }
-        return song.copy(events = song.events.sortedBy { it.t }, tempoMap = song.tempoMap.sortedBy { it.beat })
+        // A single attack can be split across voices in the same tab. Match the browser importer.
+        val events = ArrayList<SongEvent>()
+        for (e in song.events.sortedBy { it.t }) {
+            val prev = events.lastOrNull()
+            if (prev != null && prev.t == e.t) {
+                events[events.lastIndex] = prev.copy(
+                    dur = maxOf(prev.dur, e.dur), chord = prev.chord ?: e.chord,
+                    notes = (prev.notes + e.notes).distinctBy { it.string }, tech = (prev.tech + e.tech).distinct(),
+                )
+            } else {
+                events += if (e.isChord) e.copy(notes = e.notes.distinctBy { it.string }) else e
+            }
+        }
+        // Keep a final attack with no duration inside the exclusive playback boundary.
+        val end = song.endTime
+        val duration = if (events.last().t >= end - 0.001) end + 0.5 else song.duration
+        val sections = song.sections.sortedBy { it.start }.distinctBy { it.start }.mapNotNull { section ->
+            val stop = minOf(section.end, duration?.coerceAtLeast(end) ?: end)
+            if (stop > section.start) section.copy(end = stop) else null
+        }
+        return song.copy(duration = duration, events = events, sections = sections, tempoMap = song.tempoMap.sortedBy { it.beat })
     }
 }

@@ -54,8 +54,8 @@ fun PitchLane(
     minMidi: Int,
     maxMidi: Int,
     octaveFlexible: Boolean,
-    waitingIndex: Int? = null,
     modifier: Modifier = Modifier,
+    waitingIndex: Int? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val lo = minMidi - 2
