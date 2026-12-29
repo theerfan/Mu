@@ -53,6 +53,14 @@ class PlayTest {
         assertEquals(3.0, TunerMath.median(listOf(5.0, 1.0, 3.0)), 0.0)
     }
 
+    @Test fun tunerDoesNotFlipBetweenPositiveAndNegativeZero() {
+        for (cents in listOf(-0.49, -0.0, 0.0, 0.49)) assertEquals("0", TunerMath.centsLabel(cents))
+        assertEquals("-1", TunerMath.centsLabel(-0.5))
+        assertEquals("+1", TunerMath.centsLabel(0.5))
+        assertEquals("+17", TunerMath.centsLabel(17.1))
+        assertEquals("-13", TunerMath.centsLabel(-13.2))
+    }
+
     @Test fun starThresholds() {
         assertEquals(0, stars(0, 0)); assertEquals(0, stars(399, 1000)); assertEquals(1, stars(400, 1000))
         assertEquals(2, stars(700, 1000)); assertEquals(2, stars(899, 1000)); assertEquals(3, stars(900, 1000))

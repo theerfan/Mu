@@ -66,6 +66,15 @@ object TunerMath {
     /** Nearest note and deviation in cents. */
     fun nearest(hz: Double): Pair<Int, Double> { val m = Notes.hzToMidi(hz); val n = m.roundToInt(); return n to (m - n) * 100 }
     fun centsFrom(hz: Double, targetMidi: Int) = (Notes.hzToMidi(hz) - targetMidi) * 100.0
+    /** Tiny fluctuations around concert pitch should never flip the sign of zero. */
+    fun centsLabel(cents: Double): String {
+        val amount = abs(cents).roundToInt()
+        return when {
+            amount == 0 -> "0"
+            cents < 0 -> "-$amount"
+            else -> "+$amount"
+        }
+    }
     /** Closest open string of a tuning (MIDI list), by semitone distance. */
     fun nearestString(hz: Double, tuning: List<Int>): Int = tuning.indices.minBy { abs(Notes.hzToMidi(hz) - tuning[it]) }
     fun median(v: List<Double>): Double = v.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
@@ -146,7 +155,7 @@ private fun TunerDisplay(freq: Double, voiced: Boolean, holding: Boolean, level:
                 Dial(gaugeWidth, needle, color)
                 Text(if (voiced) Notes.midiName(note) else "—", fontSize = 38.sp, fontWeight = FontWeight.Black,
                     color = if (voiced) Color.White else MuColors.textMuted)
-                Text(if (voiced) "%+.0f cents · %.1f Hz".format(cents, freq) else if (ready) "Listening" else "Input inactive", color = MuColors.textDim,
+                Text(if (voiced) "%s cents · %.1f Hz".format(TunerMath.centsLabel(cents), freq) else if (ready) "Listening" else "Input inactive", color = MuColors.textDim,
                     fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Pill(status.uppercase(), if (voiced) color else MuColors.textDim, color.copy(alpha = 0.16f))
             }
