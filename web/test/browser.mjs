@@ -18,7 +18,11 @@ await page.addInitScript(() => {
   window.requests = 0;
   Object.defineProperty(navigator, 'mediaDevices', {
     value: {
-      async getUserMedia() {
+      async enumerateDevices() {
+        return [{ kind: 'audioinput', deviceId: 'test-guitar', label: 'Test guitar' }];
+      },
+      async getUserMedia({ audio }) {
+        window.inputRequest = audio.deviceId?.exact;
         window.requests++;
         if (window.deny) throw new DOMException('Denied', 'NotAllowedError');
         const context = (window.signal = new AudioContext({ sampleRate: 48000 }));
@@ -26,8 +30,17 @@ await page.addInitScript(() => {
         const destination = context.createMediaStreamDestination();
         const osc = context.createOscillator();
         osc.frequency.value = 82.407;
-        osc.connect(destination);
+        if (audio.deviceId?.exact === 'test-guitar') {
+          const stereo = context.createChannelMerger(2), gain = context.createGain();
+          gain.gain.value = 0.05;
+          osc.connect(gain).connect(stereo, 0, 1);
+          stereo.connect(destination);
+        } else osc.connect(destination);
         osc.start();
+        const track = destination.stream.getAudioTracks()[0];
+        if (audio.deviceId?.exact) Object.defineProperty(track, 'getSettings', {
+          value: () => ({ deviceId: audio.deviceId.exact }),
+        });
         return destination.stream;
       },
     },
@@ -98,6 +111,7 @@ try {
   await wait('title', 'Single note');
   await page.setViewportSize({ width: 375, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  assert.ok(await page.locator('#import svg').isVisible());
   await click('sing');
   await click('play');
   await page.waitForSelector('#resultsDlg');
@@ -111,6 +125,14 @@ try {
   await click('tuner');
   await click('tuneMic');
   await wait('pitch', 'E2');
+  await page.getByRole('button', {name: 'String 1 E4'}).click();
+  await wait('target', '329.6 Hz');
+  await page.waitForFunction(() => document.querySelector('#needle').style.left === '0%');
+  await page.getByRole('button', {name: 'String 6 E2'}).click();
+  await wait('target', '82.4 Hz');
+  await wait('pitch', 'E2');
+  await page.getByRole('button', {name:'Auto', exact:true}).click();
+  await wait('target', 'nearest note');
   await close();
   await wait('mic', 'Mic off');
   await click('wait');
@@ -135,7 +157,22 @@ try {
   await close();
   await click('mic');
   await wait('mic', 'Mic off');
-  console.log('PASS denied mic, live tuner, Wait, vocal tracking and onset scoring');
+  console.log('PASS denied mic, live tuner, locked strings, Wait, vocal tracking and onset scoring');
+  await click('devices');
+  await page.locator('#inputDevice').selectOption('test-guitar');
+  await click('enableInput');
+  await wait('mic', 'Mic on');
+  assert.equal(await page.evaluate(() => window.inputRequest), 'test-guitar');
+  await wait('peak', 'dBFS');
+  await page.locator('#boost').fill('10');
+  await wait('gain', '+10 dB');
+  await click('deviceDone');
+  await click('tuner');
+  await wait('pitch', 'E2');
+  await close();
+  await click('mic');
+  await wait('mic', 'Mic off');
+  console.log('PASS interface selection, detection gain, input meter and right-channel E2');
   await page.setViewportSize({ width: 1120, height: 740 });
   const wav = fileURLToPath(new URL('../../dsp/test/wavs/sequence_E2_A2_G3_E4.wav', import.meta.url));
   await click('import');

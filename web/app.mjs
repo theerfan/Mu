@@ -3,6 +3,7 @@ import exercise1 from '../importer/samples/exercise1.json';
 import exercise2 from '../importer/samples/exercise2.json';
 import { prepare, importFile, textTab, pcs, noteName, standard, lowerBound, at, clamp } from './song.mjs';
 import { Audio } from './audio.mjs';
+import { devicePanel } from './devices.mjs';
 import { recordingSong, waveform } from './recording.mjs';
 import { icon } from './icons.mjs';
 import { cover, draw } from './chart.mjs';
@@ -39,6 +40,8 @@ let drag = false,
   micRequest = 0,
   loadRequest = 0;
 const rail = $('seek').parentElement;
+const devices = devicePanel(audio, { modal, startMic, stopMic, pause, warn });
+let targetMidi = null;
 
 function warn(message = '') {
   const dlg = document.querySelector('dialog[open] .error');
@@ -97,6 +100,7 @@ function pressPlay(playing) {
 }
 function removeRecording() {
   if (recording) {
+    audio.useRecording(null);
     recording.onerror = null;
     recording.pause();
     URL.revokeObjectURL(recording.src);
@@ -261,13 +265,14 @@ async function play(lead = true) {
     await audio.enable();
     audio.master.gain.value = +$('volume').value;
     if (token !== pendingPlay) return;
+    audio.useRecording(recording);
     if (state.song.file && !recording) throw Error('Select a playable recording.');
     if (state.wait && !audio.mic) throw Error('Enable the mic to use Wait mode.');
     if (state.pos >= endTime() - 0.001 || state.pos < startTime()) state.pos = startTime();
     const { pos, song, speed } = state;
     if (song.file) {
       recording.currentTime = pos;
-      recording.volume = +$('volume').value;
+      recording.volume = 1;
       recording.preservesPitch = true;
       recording.playbackRate = speed;
       run = { start: pos };
@@ -340,7 +345,7 @@ function schedule() {
       recording.currentTime = expected;
       recording.playbackRate = speed;
       recording.preservesPitch = true;
-      recording.volume = +$('volume').value;
+      recording.volume = 1;
       recording.play().catch((e) => {
         if (e.name !== 'AbortError') warn('Recording could not play. ' + e.message);
       });
@@ -442,18 +447,20 @@ function judge(n) {
     feedback([timing, 'Octave off', mismatch(midi, missing, extra), 'Miss'][kind], kind !== 0);
   }
 }
-function micBlock({ samples, time }) {
+function micBlock(block) {
+  devices.meter(block);
+  const { samples, time } = block;
   audio.write(samples);
   if ($('tuneDlg').open) {
     const freq = core.tune(samples.length);
     if (freq < 0) return;
     const midi = 69 + 12 * Math.log2(freq / 440),
-      cents = Math.round(100 * (midi - Math.round(midi)));
+      cents = Math.round(100 * (midi - (targetMidi ?? Math.round(midi))));
     $('pitch').textContent = freq ? noteName(Math.round(midi)) : '—';
     $('cents').textContent = freq
       ? Math.round(freq) + ' Hz · ' + (cents > 0 ? '+' : '') + cents + ' cents'
       : 'Play one string';
-    $('needle').style.left = (freq ? 50 + cents : 50) + '%';
+    $('needle').style.left = (freq ? clamp(50 + cents, 0, 100) : 50) + '%';
     $('pitch').style.color = freq && Math.abs(cents) <= 5 ? 'var(--green)' : '';
     return;
   }
@@ -518,6 +525,7 @@ function micBlock({ samples, time }) {
 }
 
 function syncMic() {
+  devices.sync();
   const live = audio.mic;
   pressed('mic', live);
   icon($('mic').firstElementChild, live ? 'mic' : 'micOff');
@@ -536,7 +544,7 @@ async function startMic() {
   if (audio.mic || connecting) return audio.mic;
   const request = ++micRequest;
   connecting = true;
-  $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = true;
+  $('enableInput').disabled = $('inputDevice').disabled = $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = true;
   warn();
   try {
     await audio.connect(micBlock, () => {
@@ -548,11 +556,13 @@ async function startMic() {
     warn(
       e.name === 'NotAllowedError'
         ? 'Mic access is blocked. Allow it in browser settings or play without it.'
-        : e.message,
+        : e.name === 'NotFoundError' || e.name === 'OverconstrainedError'
+          ? 'No matching audio input. Check the USB connection and choose an available input in Audio.'
+          : e.message,
     );
   } finally {
     connecting = false;
-    $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = false;
+    $('enableInput').disabled = $('inputDevice').disabled = $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = false;
     syncMic();
   }
   return audio.mic;
@@ -751,16 +761,42 @@ $('wait').onclick = async () => {
 $('tuner').onclick = () => {
   modal('tuneDlg');
   tunerOwnsMic = !audio.mic;
-  $('pitch').textContent = '—';
-  $('cents').textContent = 'Play one string';
-  $('needle').style.left = '50%';
-  $('tuning').textContent =
-    'Low to high · ' +
-    (state.song.tuning ?? standard).map((m) => noteName(m + (state.song.capo ?? 0))).join('  ');
+  const strings = (state.song.tuning ?? standard).map((m) => m + (state.song.capo ?? 0));
+  const choices = [null, ...strings].map((midi, index) => {
+    const b = document.createElement('button');
+    b.className = 'outline';
+    b.textContent = midi == null ? 'Auto' : noteName(midi);
+    if (index) b.setAttribute('aria-label', 'String ' + (strings.length + 1 - index) + ' ' + noteName(midi));
+    b.onclick = () => {
+      targetMidi = midi;
+      for (const button of choices) button.setAttribute('aria-pressed', String(b === button));
+      $('pitch').textContent = '—';
+      $('pitch').style.color = '';
+      $('cents').textContent = 'Play one string';
+      $('needle').style.left = '50%';
+      $('reference').hidden = !index;
+      $('target').textContent = index
+        ? 'String ' + (strings.length + 1 - index) + ' · ' + noteName(midi) + ' · ' +
+          (440 * 2 ** ((midi - 69) / 12)).toFixed(1) + ' Hz'
+        : 'Auto · nearest note';
+    };
+    return b;
+  });
+  $('tuning').replaceChildren(...choices);
+  choices[0].click();
   syncMic();
+};
+$('reference').onclick = async () => {
+  try {
+    await audio.enable();
+    if (targetMidi != null) audio.note(targetMidi, 0.9, 0, audio.now, 0.2, 'reference');
+  } catch (e) {
+    warn(e.message);
+  }
 };
 $('tuneMic').onclick = startMic;
 $('tuneDlg').onclose = () => {
+  audio.stop('reference');
   if (tunerOwnsMic) stopMic();
 };
 $('guide').onclick = () => {
@@ -826,6 +862,7 @@ $('recording').onchange = () => {
 };
 function attach(file) {
   if (recording) {
+    audio.useRecording(null);
     recording.onerror = null;
     URL.revokeObjectURL(recording.src);
   }

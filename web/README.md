@@ -13,6 +13,14 @@ Open **Mu.html** in a current desktop browser. You can copy just that file to an
 - To practice by ear, drop a recording in the player. Click the waveform to seek, or use the arrow keys to skip five seconds. The browser handles decoding and pitch preservation. Audio alone provides no note targets or scoring.
 - To play a recording **with** a chart, load the chart first, open settings, attach the recording and enter the time of the chart’s first beat in that recording. This replaces any embedded Mu backing parts. Turn off **Guide** to mute the synthesized lead.
 
+## USB guitar and headphones
+
+Open **Audio → Enable input** and allow microphone access. Choose your guitar interface as input and, if available, output. If the browser lists only the default output, choose the amp in system sound settings. **Test output** plays a short note. The guide, clicks, reference tones and imported recordings all use the same output. Plug headphones into your interface for direct guitar monitoring.
+
+Play a string and check the input meter. Select a specific channel if another channel carries effects or playback. Raise detection gain for quiet signals and lower it for clipping. Open **Tuner** and choose a string to lock it. The targets follow the current chart’s tuning and capo. **Auto** uses chromatic tuning.
+
+For Spark GO, choose **Spark GO USB**. [Bluetooth playback takes priority over USB](https://help.positivegrid.com/hc/en-us/articles/13744507508237-Digital-Audio-Input-Priority-Bluetooth-Audio-USB-Audio). If macOS 26 shows the GO only under outputs, check [Positive Grid’s firmware guidance](https://help.positivegrid.com/hc/en-us/articles/43767974444941-How-to-Fix-Spark-GO-USB-Audio-Input-Issue-on-macOS-26).
+
 ## Microphone and session data
 
 The mic is optional. **Mic off** turns on live feedback when clicked. **Wait mode** holds each target until you match it or skip. The tuner uses one string at a time. Wear headphones to prevent the guide from registering as your performance. If attacks consistently register late, increase the mic offset in settings.
@@ -57,4 +65,4 @@ BROWSER=firefox npm run smoke
 BROWSER=webkit npm run smoke
 ```
 
-Browser checks open the built file directly. They exercise imports, playback, looping, recording playback and mic denial. A synthetic E2 signal goes through a MediaStream and AudioWorklet for the tuner, Wait mode and vocal tests. The tests reject unexpected HTTP requests and page exceptions. Physical mic and audio route behavior still needs device testing.
+Browser checks open the built file directly. They exercise imports, playback, looping, recording playback and mic denial. A synthetic E2 signal goes through a MediaStream and AudioWorklet for the tuner, Wait mode and vocal tests. The tests reject unexpected HTTP requests and page exceptions. Physical input, output and latency need separate hardware testing.

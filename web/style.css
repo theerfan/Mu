@@ -667,7 +667,53 @@ textarea {
   background: white;
 }
 #tuning {
-  text-align: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 22px 0 12px;
+}
+#tuning button {
+  padding: 10px 7px;
+  flex: 1;
+}
+#tuneSource {
+  display: block;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+#meterBar {
+  margin: 12px 0 6px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #2b3035;
+}
+#level {
+  height: 100%;
+  width: 0;
+  background: var(--green);
+}
+#audioDlg select { max-width: 76%; }
+#audioDlg output { font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#audioDlg small { font-size: 13px; }
+#boost { min-width: 50px; flex: 1; }
+@media (min-width: 791px) and (max-width: 1160px) {
+  .bar .tools { gap: 3px; }
+  .bar nav { position: static; transform: none; }
+}
+@media (max-width: 615px) {
+  .bar { gap: 6px; }
+  .bar nav { position: static; transform: none; }
+  .bar .tools { gap: 1px; }
+}
+@media (max-width: 365px) {
+  .brand { font-size: 0; gap: 0; }
+}
+@media (max-height: 510px) {
+  #tuneDlg { padding: 15px 22px; }
+  #tuneDlg h2 { margin-bottom: 0; }
+  #tuneDlg #pitch { font-size: 40px; margin: 4px auto; }
+  #tuneDlg #tuning { margin: 10px 0 4px; }
 }
 #alert {
   display: flex;
@@ -808,11 +854,13 @@ body.focus .stage {
   .brand svg {
     width: 25px;
   }
+  #devices,
   #tuner {
     font-size: 0;
     gap: 0;
     padding: 6px;
   }
+  #devices svg,
   #tuner svg {
     width: 21px;
     height: 21px;
@@ -911,9 +959,11 @@ body.focus .stage {
     font-size: 12px;
   }
   #import {
-    font-size: 12px;
-    padding: 8px 6px;
+    font-size: 0;
+    padding: 7px;
+    gap: 0;
   }
+  #import i { display: block; }
   .fields {
     flex-wrap: wrap;
   }

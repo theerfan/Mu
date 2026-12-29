@@ -15,8 +15,9 @@
     <button id="sing" aria-pressed="false"><i data-icon="mic"></i>Singing</button>
   </nav>
   <div class="tools">
-    <button id="tuner"><i data-icon="tune"></i>Tuner</button>
-    <button id="import" class="primary"><i data-icon="plus"></i>Import song</button>
+    <button id="devices" aria-label="Audio devices" title="Audio devices"><i data-icon="headphones"></i>Audio</button>
+    <button id="tuner" aria-label="Tuner" title="Tuner"><i data-icon="tune"></i>Tuner</button>
+    <button id="import" class="primary" aria-label="Import song" title="Import song"><i data-icon="plus"></i>Import song</button>
   </div>
 </div></header>
 <main class="wrap">
@@ -110,11 +111,28 @@
   <button id="removeRecording" hidden>Remove recording</button></div>
   <button id="done" class="primary wide">Done</button>
 </dialog>
+<dialog id="audioDlg">
+  <h2>Audio devices</h2>
+  <p id="deviceHint">Enable input to see all devices. For a USB amp, choose it for both input and output.</p>
+  <button class="primary wide" id="enableInput">Enable input</button>
+  <label>Input <select id="inputDevice"><option value="">System default</option></select></label>
+  <small id="inputName">Input off</small>
+  <div id="meterBar"><div id="level"></div></div>
+  <div class="fields"><small id="levelText">Play a string to check the signal</small><output id="peak"></output></div>
+  <label id="channelRow" hidden>Channel <select id="channel"></select></label>
+  <label>Detection gain <input type="range" id="boost" min="0" max="30" value="0"><output id="gain">+0 dB</output></label>
+  <label id="outputRow">Output <select id="outputDevice"><option value="">System default</option></select></label>
+  <p id="systemOutput" hidden>Choose the output in your system sound settings. This browser uses the system output.</p>
+  <p class="error" role="alert"></p>
+  <div class="fields"><button class="outline" id="testOutput">Test output</button><button class="primary" id="deviceDone">Done</button></div>
+</dialog>
 <dialog id="tuneDlg">
-  <h2>Chromatic tuner</h2>
+  <h2>Guitar tuner</h2>
   <div id="pitch">—</div><div id="scale"><div id="needle"></div></div>
   <div class="fields"><span>−50</span><strong id="cents">Play one string</strong><span>+50</span></div>
-  <p id="tuning"></p><p class="error" role="alert"></p><button class="primary wide" id="tuneMic">Enable microphone</button>
+  <div id="tuning" role="group" aria-label="Target string, low to high"></div>
+  <div class="fields"><small id="target">Auto · nearest note</small><button id="reference" hidden>Play target</button></div>
+  <small id="tuneSource"></small><p class="error" role="alert"></p><button class="primary wide" id="tuneMic">Enable microphone</button>
 </dialog>
 <dialog id="helpDlg">
   <h2>Practice tips</h2>

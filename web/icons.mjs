@@ -1,5 +1,6 @@
 // 24-unit line icons, shared by buttons and their active states.
 const paths = {
+  headphones: 'M3 14v-2a9 9 0 0 1 18 0v2M3 14a1 1 0 0 1 1-1h3v8H5a2 2 0 0 1-2-2zM21 14a1 1 0 0 0-1-1h-3v8h2a2 2 0 0 0 2-2z',
   guitar:
     'M12 9l7-7 3 3-7 7c2 4-2 5-4 5-1 5-6 6-9 1-2-3 0-7 4-7 0-3 3-5 6-2ZM10 13a1 1 0 1 1-2 0 1 1 0 1 1 2 0ZM5 15l3 3',
   mic: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3',

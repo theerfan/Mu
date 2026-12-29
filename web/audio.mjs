@@ -3,6 +3,10 @@ import worklet from './capture.worklet';
 import { clamp } from './song.mjs';
 
 export class Audio {
+  inputId = '';
+  outputId = '';
+  channel = 0;
+  boost = 0;
   sources = new Map();
   cache = new Map();
   constructor() {
@@ -29,15 +33,50 @@ export class Audio {
   get outputDelay() {
     return this.ctx?.outputLatency || this.ctx?.baseLatency || 0;
   }
-  async enable() {
+  async enable(requireOutput = true) {
     if (!this.ctx) {
       const ctx = (this.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }));
       this.core.init(ctx.sampleRate);
       this.master = ctx.createGain();
       this.master.gain.value = 0.75;
-      this.master.connect(ctx.destination);
+      this.output = ctx.createGain();
+      this.master.connect(this.output).connect(ctx.destination);
+      ctx.addEventListener('sinkchange', () => {
+        if (!this.routing && this.outputId && ctx.sinkId !== this.outputId) this.loseOutput();
+      });
+    }
+    if (requireOutput && (this.routing || this.output.gain.value === 0)) {
+      throw Error('Choose a connected output in Audio before playing.');
     }
     if (this.ctx.state !== 'running') await this.ctx.resume();
+  }
+  loseOutput() {
+    if (!this.output || this.output.gain.value === 0) return;
+    this.output.gain.value = 0;
+    this.onOutputLost?.();
+  }
+  async route(id) {
+    await this.enable(false);
+    this.routing = true;
+    this.output.gain.value = 0;
+    this.outputId = id;
+    try {
+      await this.ctx.setSinkId(id);
+      if (this.ctx.sinkId !== id) throw Error('Unconfirmed audio output');
+      this.output.gain.value = 1;
+    } finally {
+      this.routing = false;
+    }
+  }
+  // Route attached audio, practice tracks, clicks and reference tones through the same sink.
+  useRecording(element) {
+    if (element === this.media?.mediaElement) return;
+    this.media?.disconnect();
+    this.media = element ? this.ctx.createMediaElementSource(element) : null;
+    this.media?.connect(this.master);
+  }
+  configureInput() {
+    this.capture?.port.postMessage({ channel: this.channel, gain: 10 ** (this.boost / 20) });
   }
   write(samples) {
     new Float32Array(this.core.memory.buffer, this.core.buffer(), samples.length).set(samples);
@@ -48,13 +87,14 @@ export class Audio {
   async connect(onBlock, onEnd) {
     if (!navigator.mediaDevices?.getUserMedia)
       throw Error('Microphone unavailable here. Open Mu in Chrome or on localhost.');
-    await this.enable();
+    await this.enable(false);
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
-        channelCount: 1,
+        channelCount: { ideal: 2 },
+        ...(this.inputId && { deviceId: { exact: this.inputId } }),
       },
     });
     try {
@@ -63,18 +103,22 @@ export class Audio {
         await ctx.audioWorklet.addModule('data:text/javascript;charset=utf-8,' + encodeURIComponent(worklet));
         this.moduleLoaded = true;
       }
+      const track = stream.getAudioTracks()[0];
+      const activeId = track.getSettings().deviceId;
+      if (this.inputId && activeId && activeId !== this.inputId) throw Error('The selected input is unavailable.');
       this.source = ctx.createMediaStreamSource(stream);
       this.capture = new AudioWorkletNode(ctx, 'mu-capture', {
-        channelCount: 1,
-        channelCountMode: 'explicit',
+        channelCountMode: 'max',
+        channelInterpretation: 'discrete',
       });
+      this.configureInput();
       this.capture.port.onmessage = (e) => {
         if (stream === this.stream) onBlock(e.data);
       };
       this.source.connect(this.capture);
       this.capture.connect(ctx.destination); // Worklet outputs silence. Never monitor the mic.
       this.stream = stream;
-      stream.getAudioTracks()[0].onended = onEnd;
+      track.onended = () => { if (stream === this.stream) onEnd(); };
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
       throw e;
