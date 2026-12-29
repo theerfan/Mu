@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -48,6 +51,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -173,6 +178,25 @@ private fun rangeOrWhole(start: Double, end: Double, songEnd: Double): ClosedFlo
     return a..b
 }
 
+@Composable
+internal fun MixLevel(label: String, level: Float, enabled: Boolean = true, tint: Color = MuColors.primary,
+                      onLevel: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (enabled) MuColors.text else MuColors.textMuted, fontWeight = FontWeight.Bold,
+            fontSize = 14.sp, modifier = Modifier.width(104.dp))
+        Slider(level, { onLevel(if (it < .025f) 0f else (it * 100).roundToInt() / 100f) },
+            Modifier.weight(1f).semantics { contentDescription = label }, enabled = enabled,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = tint, inactiveTrackColor = Color(0x30FFFFFF)))
+        Box(Modifier.width(48.dp), contentAlignment = Alignment.CenterEnd) {
+            Text(when {
+                !enabled -> "—"
+                level == 0f -> "Off"
+                else -> "${(level * 100).roundToInt()}%"
+            }, color = if (enabled && level > 0f) tint else MuColors.textMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+    }
+}
+
 /**
  * Shown over the highway while paused: resume, tempo, Wait Mode, looping (with optional auto speed-up)
  * and ways out. Positions are score seconds (100 % tempo).
@@ -184,82 +208,94 @@ fun PausePanel(
     autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
     onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?, audioError: String?,
-    modifier: Modifier = Modifier,
+    mix: @Composable () -> Unit, modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier.widthIn(max = 580.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF2101113))
-            .border(1.dp, MuColors.stroke, RoundedCornerShape(26.dp)).verticalScroll(rememberScrollState()).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (audioError != null) Banner(audioError, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("PAUSED", style = OverlineStyle)
-                    if (song.capo > 0) Pill("Capo ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.16f))
-                    if (!song.isStandardTuning) Pill(song.tuningLabel, MuColors.orange, MuColors.orange.copy(alpha = 0.16f))
+    BoxWithConstraints(modifier.widthIn(max = 1000.dp).fillMaxWidth()) {
+        val wide = maxWidth >= 690.dp
+        val card = Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xF2101113))
+            .border(1.dp, MuColors.stroke, RoundedCornerShape(24.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (wide) 6.dp else 12.dp),
+            ) {
+                if (audioError != null) Banner(audioError, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val section = song.sections.lastOrNull { it.start <= pos + 0.01 }
+                            Text(if (section != null && song.capo == 0 && song.isStandardTuning) "PAUSED · ${section.name}" else "PAUSED",
+                                style = OverlineStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (song.capo > 0) Pill("Capo ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.16f))
+                            if (!song.isStandardTuning) Pill(song.tuningLabel, MuColors.orange, MuColors.orange.copy(alpha = 0.16f))
+                        }
+                        Text("${clock(pos)} / ${clock(song.endTime)}",
+                            color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    ChunkyButton(preparing ?: "Resume", onResume, Modifier.width(170.dp), icon = Icons.Filled.PlayArrow, enabled = preparing == null, height = 54.dp)
                 }
-                Text("${clock(pos)} / ${clock(song.endTime)}" + (song.sections.lastOrNull { it.start <= pos + 0.01 }?.let { "  ·  ${it.name}" } ?: ""),
-                    color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            ChunkyButton(preparing ?: "Resume", onResume, Modifier.width(170.dp), icon = Icons.Filled.PlayArrow, enabled = preparing == null, height = 54.dp)
-        }
-        // Tempo
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Tempo", color = MuColors.textDim, modifier = Modifier.width(64.dp))
-            StepButton("−") { onSpeed(((speed - 0.05f) * 20).roundToInt() / 20f) }
-            Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp,
-                modifier = Modifier.width(64.dp).padding(horizontal = 6.dp), maxLines = 1)
-            StepButton("+") { onSpeed(((speed + 0.05f) * 20).roundToInt() / 20f) }
-            Spacer(Modifier.width(10.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (p in listOf(0.5f, 0.75f, 1f)) Chip("${(p * 100).roundToInt()}%", abs(speed - p) < 0.01f) { onSpeed(p) }
-            }
-        }
-        // Wait Mode toggle
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Wait Mode", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text("Pause at each note or chord until you play it cleanly", color = MuColors.textMuted, fontSize = 12.sp)
-            }
-            Switch(checked = waitMode, onCheckedChange = onWaitMode, colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White, checkedTrackColor = MuColors.cyan, checkedBorderColor = Color.Transparent,
-                uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
-        }
-        // Loop
-        Text("LOOP", style = OverlineStyle)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("Off", loop == null) { onLoop(null) }
-            val range = grid.fourBars(pos)
-            if (range.endInclusive > range.start) {
-                Chip("Loop 4 bars", loop == range) { onLoop(range) }
-            }
-            for (sec in song.sections) {
-                if (sec.end - sec.start < 1.0) continue
-                Chip(sec.name, loop != null && abs(loop.start - sec.start) < 0.01 && abs(loop.endInclusive - sec.end) < 0.01) {
-                    onLoop(sec.start..sec.end)
+                if (!wide) mix()
+                // Tempo
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tempo", color = MuColors.textDim, modifier = Modifier.width(64.dp))
+                    StepButton("−") { onSpeed(((speed - 0.05f) * 20).roundToInt() / 20f) }
+                    Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp,
+                        modifier = Modifier.width(64.dp).padding(horizontal = 6.dp), maxLines = 1)
+                    StepButton("+") { onSpeed(((speed + 0.05f) * 20).roundToInt() / 20f) }
+                    Spacer(Modifier.width(10.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (p in listOf(0.5f, 0.75f, 1f)) Chip("${(p * 100).roundToInt()}%", abs(speed - p) < 0.01f) { onSpeed(p) }
+                    }
+                }
+                // Wait Mode toggle
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Wait Mode", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Wait for each correct note or chord", color = MuColors.textMuted, fontSize = 12.sp)
+                    }
+                    Switch(checked = waitMode, onCheckedChange = onWaitMode, colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White, checkedTrackColor = MuColors.cyan, checkedBorderColor = Color.Transparent,
+                        uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+                }
+                // Loop
+                Text("LOOP", style = OverlineStyle)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("Off", loop == null) { onLoop(null) }
+                    val range = grid.fourBars(pos)
+                    if (range.endInclusive > range.start) {
+                        Chip("Loop 4 bars", loop == range) { onLoop(range) }
+                    }
+                    for (sec in song.sections) {
+                        if (sec.end - sec.start < 1.0) continue
+                        Chip(sec.name, loop != null && abs(loop.start - sec.start) < 0.01 && abs(loop.endInclusive - sec.end) < 0.01) {
+                            onLoop(sec.start..sec.end)
+                        }
+                    }
+                }
+                if (loop != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Auto speed-up (+5%)", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Optional: raise tempo by 5% (up to 100%) after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 12.sp)
+                        }
+                        Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+                    }
+                }
+                Text(if (loop == null) "Tap the bar to jump. Drag its ends to loop." else
+                    "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to resize it.",
+                    color = MuColors.textMuted, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextAction("Restart", Icons.Filled.Refresh, onRestart)
+                    TextAction("See results", null, onFinish)
+                    Spacer(Modifier.weight(1f))
+                    TextAction("Quit", null, onQuit, MuColors.wrong)
                 }
             }
-        }
-        if (loop != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Auto speed-up (+5%)", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("Optional: raise tempo by 5% (up to 100%) after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 12.sp)
-                }
-                Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
-                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+            if (wide) Column(Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                mix()
             }
-        }
-        Text(if (loop == null) "Tap anywhere on the bar to jump. Drag inward from either end to loop a section." else
-            "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to resize it.",
-            color = MuColors.textMuted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextAction("Restart", Icons.Filled.Refresh, onRestart)
-            TextAction("See results", null, onFinish)
-            Spacer(Modifier.weight(1f))
-            TextAction("Quit", null, onQuit, MuColors.wrong)
         }
     }
 }

@@ -157,6 +157,8 @@ class VocalPrefs(context: Context) {
     fun octaveFlexible(): Boolean = prefs.getBoolean("octave_flex", false)
     fun setOctaveFlexible(v: Boolean) = prefs.edit().putBoolean("octave_flex", v).apply()
 
+    fun bandVolume(): Float = prefs.getFloat("band_vol", 0.3f)
+    fun setBandVolume(v: Float) = prefs.edit().putFloat("band_vol", v.coerceIn(0f, 1f)).apply()
     fun guideVolume(): Float = prefs.getFloat("guide_vol", 0.55f)
     fun setGuideVolume(v: Float) = prefs.edit().putFloat("guide_vol", v.coerceIn(0f, 1f)).apply()
 }

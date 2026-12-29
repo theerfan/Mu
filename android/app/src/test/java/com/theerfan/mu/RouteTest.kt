@@ -23,6 +23,18 @@ class RouteTest {
         assertNotNull(pair.verify(0, 0))
         assertFalse(pair.loopback)
     }
+    @Test fun liveGuitarRequiresExternalInputAndWiredOrUsbOutput() {
+        val wired = Port(9, "wire", "Headphones", PortKind.WIRED)
+        val direct = AudioRoute(SparkGo.port, SparkGo.port)
+        assertTrue(direct.canMonitor && direct.sparkDirect)
+        assertTrue(AudioRoute(ampIn, wired).canMonitor)
+        assertTrue(AudioRoute(ampIn, ampOut).canMonitor)
+        assertFalse(AudioRoute(mic, ampOut).canMonitor)
+        assertFalse(AudioRoute(ampIn, speaker).canMonitor)
+        assertFalse(AudioRoute(ampIn, attached.outputs.last()).canMonitor)
+        assertFalse(AudioRoute(ampIn, null).canMonitor)
+        assertFalse(AudioRoute(null, wired).canMonitor)
+    }
     @Test fun noImplicitSpeakerFallback() {
         assertNull(phone.plan(ampIn.key, ampOut.key).route)
         assertNull(phone.plan(Ports.USB, Ports.USB).route)

@@ -39,6 +39,8 @@ export class Audio {
       this.core.init(ctx.sampleRate);
       this.master = ctx.createGain();
       this.master.gain.value = 0.75;
+      this.band = ctx.createGain();
+      this.band.connect(this.master);
       this.output = ctx.createGain();
       this.master.connect(this.output).connect(ctx.destination);
       ctx.addEventListener('sinkchange', () => {
@@ -52,12 +54,14 @@ export class Audio {
   }
   loseOutput() {
     if (!this.output || this.output.gain.value === 0) return;
+    this.setMonitor(0);
     this.output.gain.value = 0;
     this.onOutputLost?.();
   }
   async route(id) {
     await this.enable(false);
     this.routing = true;
+    this.setMonitor(0);
     this.output.gain.value = 0;
     this.outputId = id;
     try {
@@ -73,7 +77,15 @@ export class Audio {
     if (element === this.media?.mediaElement) return;
     this.media?.disconnect();
     this.media = element ? this.ctx.createMediaElementSource(element) : null;
-    this.media?.connect(this.master);
+    this.media?.connect(this.band);
+  }
+  setMonitor(level) {
+    if (!this.monitor) return;
+    const gain = this.monitor.gain;
+    gain.cancelScheduledValues(this.now);
+    if (level > 0 && this.outputId && this.ctx.sinkId === this.outputId && !this.routing && this.output.gain.value)
+      gain.setTargetAtTime(clamp(level, 0, 1), this.now, .006);
+    else gain.setValueAtTime(0, this.now);
   }
   configureInput() {
     this.capture?.port.postMessage({ channel: this.channel, gain: 10 ** (this.boost / 20) });
@@ -116,7 +128,11 @@ export class Audio {
         if (stream === this.stream) onBlock(e.data);
       };
       this.source.connect(this.capture);
-      this.capture.connect(ctx.destination); // Worklet outputs silence. Never monitor the mic.
+      // Monitor the selected channel without detection gain. Stay muted
+      // until explicitly enabled for an external input and headphone route.
+      this.monitor = ctx.createGain();
+      this.monitor.gain.value = 0;
+      this.capture.connect(this.monitor).connect(this.output);
       this.stream = stream;
       track.onended = () => { if (stream === this.stream) onEnd(); };
     } catch (e) {
@@ -125,6 +141,9 @@ export class Audio {
     }
   }
   disconnect() {
+    this.setMonitor(0);
+    this.monitor?.disconnect();
+    this.monitor = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.source?.disconnect();
     this.capture?.disconnect();
@@ -136,7 +155,7 @@ export class Audio {
     node.buffer = buffer;
     const level = this.ctx.createGain();
     level.gain.value = gain;
-    node.connect(level).connect(this.master);
+    node.connect(level).connect(group === 'band' ? this.band : this.master);
     this.sources.set(node, group);
     node.onended = () => this.sources.delete(node);
     node.start(Math.max(time, this.now));
@@ -148,15 +167,29 @@ export class Audio {
         this.sources.delete(node);
       }
   }
-  click(time, downbeat, group = 'click', gain = downbeat ? 0.36 : 0.22) {
-    const key = downbeat ? 'accent' : 'tick';
+  click(time, downbeat, group = 'click', gain = 0.15) {
+    const check = group === 'check';
+    const key = check ? 'check' : downbeat ? 'accent' : 'tick';
     if (!this.cache.has(key)) {
-      const buf = this.ctx.createBuffer(1, 2048, 44100);
+      const buf = this.ctx.createBuffer(1, check ? 2048 : Math.floor(.065 * 44100), 44100);
       const x = buf.getChannelData(0);
-      for (let i = 0; i < x.length; i++)
-        x[i] = Math.sin((i * 2 * Math.PI * (downbeat ? 1640 : 1100)) / 44100) * Math.exp(-i / 290);
+      if (check) {
+        for (let i = 0; i < x.length; i++) x[i] = Math.sin(i * 2 * Math.PI * 1640 / 44100) * Math.exp(-i / 290);
+      } else {
+        // Same damped wooden beat as mu/metronome.h.
+        let peak = 0;
+        for (let i = 0; i < x.length; i++) {
+          const t = i / 44100, p = 2 * Math.PI * (downbeat ? 880 : 710) * t;
+          const envelope = (1 - Math.exp(-t / .00055)) * Math.min(1, (x.length - 1 - i) / (.006 * 44100));
+          x[i] = envelope * (Math.sin(p) * Math.exp(-t / .013) + .42 * Math.sin(1.56 * p) * Math.exp(-t / .007) +
+            .20 * Math.sin(2.48 * p) * Math.exp(-t / .003));
+          peak = Math.max(peak, Math.abs(x[i]));
+        }
+        for (let i = 0; i < x.length; i++) x[i] /= peak;
+      }
       this.cache.set(key, buf);
     }
+    if (!downbeat) gain *= .82;
     this.playBuffer(this.cache.get(key), time, gain, group);
   }
   note(midi, duration, voice, time, gain, group = 'guide') {

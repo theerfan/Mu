@@ -552,6 +552,9 @@ small {
 dialog a {
   color: var(--green);
 }
+#practiceMix label { display: grid; grid-template-columns: 7em minmax(0, 1fr) 3em; }
+#practiceMix input { width: 100%; }
+#practiceMix output { text-align: right; font-variant-numeric: tabular-nums; color: var(--green); }
 dialog label {
   margin: 13px 0;
   gap: 10px;

@@ -11,6 +11,7 @@
 #include <vector>
 #include "mu/practice.h"
 #include "mu/input.h"
+#include "mu/metronome.h"
 #include "mu/spark_audio.h"
 #include "mu/spsc.h"
 #include "mu/synth.h"
@@ -419,6 +420,48 @@ static void testInterface() {
   }
 }
 
+static void testPracticeMix() {
+  for (int rate : {44100, 48000}) {
+    const auto downbeat = mu::metronome(rate, true), beat = mu::metronome(rate, false);
+    for (const auto& wave : {downbeat, beat}) {
+      float peak = 0.f, tail = 0.f;
+      for (size_t i = 0; i < wave.size(); ++i) {
+        peak = std::max(peak, std::abs(wave[i]));
+        if (i >= wave.size() * 3 / 4) tail = std::max(tail, std::abs(wave[i]));
+      }
+      CHECK(wave.front() == 0 && wave.back() == 0 && peak == 1.f && tail < .05f && beat != downbeat,
+            "metronome @%d: smooth edges, distinct accent, damped tail", rate);
+    }
+    const int n = rate / 100;
+    std::vector<float> block(n * 2), dry(n * 2);
+    for (int i = 0; i < n; ++i) block[2*i+1] = .25f;
+    dry = block;
+    mu::GuitarMonitor mon;
+    mu::InputSelector selector, baseline;
+    const auto before = gAllocs.load();
+    for (int k = 0; k < 3; k++) {
+      // Refill after the in-place mono conversion.
+      for (int i = 0; i < n; ++i) { block[i*2] = 0; block[i*2+1] = .25f; }
+      selector.process(block.data(), n, 2, 0, 16.f, rate, &mon);
+      for (int i = 0; i < n-1; ++i) mon.next(.5f);
+      const float last = mon.next(.5f);
+      CHECK(std::abs(last - .125f) < .005f && mon.next(.5f) == 0.f,
+            "monitor plays selected raw channel at half level without repeating @%d", rate);
+    }
+    baseline.process(dry.data(), n, 2, 0, 16.f, rate);
+    CHECK(block == dry && block[0] == 1.f && gAllocs.load() == before,
+          "monitor leaves boosted detector data unchanged without allocation @%d", rate);
+    mon.push(block.data(), n, 1, 0, rate);
+    std::fill(block.begin(), block.end(), 0.f);
+    mon.push(block.data(), 2*n, 1, 0, rate);
+    CHECK(mon.next(1.f) == 0.f, "monitor drops stale buffers @%d", rate);
+    block[0] = .8f;
+    mon.push(block.data(), n, 1, 0, rate);
+    mon.reset();
+    CHECK(mon.next(1.f) == 0.f, "monitor reset removes pending sound @%d", rate);
+  }
+}
+
 static void testSparkPackets() {
   using namespace mu::spark;
   float mono[Frames], stereo[Frames*2]{};
@@ -492,6 +535,7 @@ int main() {
   }
   testTunerDecay();
   testInterface();
+  testPracticeMix();
   testSparkPackets();
   testLiveFeedback(44100); testLiveFeedback(48000);
   std::printf("== %d passed, %d failed\n", pass, fail);

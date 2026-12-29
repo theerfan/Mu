@@ -6,6 +6,9 @@ import android.content.Context
 data class AudioRoute(val input: Port?, val output: Port?) {
     val speaker get() = output?.kind == PortKind.BUILTIN
     val bluetooth get() = output?.kind == PortKind.BLUETOOTH
+    val canMonitor get() = (input?.usb == true || input?.kind == PortKind.WIRED) &&
+        (output?.usb == true || output?.kind == PortKind.WIRED)
+    val sparkDirect get() = input == SparkGo.port && output == SparkGo.port
     val loopback get() = speaker && input?.kind == PortKind.BUILTIN
     val label get() = "${input?.label ?: "System input"} → ${output?.label ?: "System output"}"
     val name get() = if (loopback) "SPEAKER" else "${input?.key}→${output?.key}"

@@ -100,18 +100,23 @@ class BackingPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("backing", Context.MODE_PRIVATE)
     fun band(id: String) = runCatching { BandMode.valueOf(prefs.getString("$id.band", null) ?: "") }.getOrDefault(BandMode.SYNTH)
     fun guide(id: String) = runCatching { GuideMode.valueOf(prefs.getString("$id.guide", null) ?: "") }.getOrDefault(GuideMode.AUTO)
-    fun volume(id: String) = prefs.getFloat("$id.vol", 0.6f)
+    fun volume(id: String) = prefs.getFloat("$id.vol", 0.25f)
+    fun guideVolume(id: String) = prefs.getFloat("$id.guideVol", 0.22f)
+    fun metronome() = prefs.getFloat("metronome", 0.30f)
+    fun setMetronome(level: Float) = prefs.edit().putFloat("metronome", level.coerceIn(0f, 1f)).apply()
     fun recording(id: String): Uri? = prefs.getString("$id.uri", null)?.let(Uri::parse)
     fun recordingName(id: String) = prefs.getString("$id.uriName", null)
     /** Where song time 0 (the first beat of the tab) is in the recording, seconds. */
     fun recStart(id: String) = prefs.getFloat("$id.recStart", 0f)
-    fun set(id: String, band: BandMode? = null, guide: GuideMode? = null, volume: Float? = null, recStart: Float? = null) = prefs.edit().apply {
+    fun set(id: String, band: BandMode? = null, guide: GuideMode? = null, volume: Float? = null, recStart: Float? = null,
+            guideVolume: Float? = null) = prefs.edit().apply {
         band?.let { putString("$id.band", it.name) }; guide?.let { putString("$id.guide", it.name) }
+        guideVolume?.let { putFloat("$id.guideVol", it.coerceIn(0f, 1f)) }
         volume?.let { putFloat("$id.vol", it) }; recStart?.let { putFloat("$id.recStart", it) }
     }.apply()
     fun setRecording(id: String, uri: Uri, name: String) = prefs.edit().putString("$id.uri", uri.toString()).putString("$id.uriName", name).apply()
     fun deleteSong(id: String) = prefs.edit()
-        .remove("$id.band").remove("$id.guide").remove("$id.vol")
+        .remove("$id.band").remove("$id.guide").remove("$id.vol").remove("$id.guideVol")
         .remove("$id.uri").remove("$id.uriName").remove("$id.recStart")
         .apply()
 }

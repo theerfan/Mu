@@ -76,6 +76,11 @@ try {
   await page.locator('#chart').click({ position: { x: head + 0.52 * pps, y: height - 32 } });
   assert.equal(await page.locator('#seek').inputValue(), '0');
   await click('settings');
+  assert.equal(await page.locator('#monitorVol').isDisabled(), true);
+  for (const [id, level] of [['bandVol', 12], ['guideVol', 0], ['beatVol', 15]]) {
+    await fill(id, level);
+    assert.equal(await page.locator('#' + id + ' + output').textContent(), level ? level + '%' : 'Off');
+  }
   await page.locator('#count').selectOption('0');
   await click('done');
   await click('click');

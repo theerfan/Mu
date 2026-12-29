@@ -294,6 +294,7 @@ FN(jboolean, renderBacking)(JNIEnv* env, jobject, jlong generation, jdoubleArray
   return JNI_TRUE;
 }
 
+FN(void, setMonitorGain)(JNIEnv*, jobject, jfloat gain) { eng().setMonitorGain(gain); }
 FN(void, setBackingGains)(JNIEnv*, jobject, jfloat band, jfloat guide) { eng().setBackingGains(band, guide); }
 FN(void, stopAll)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().stopAll(); }
 FN(jdouble, songTime)(JNIEnv*, jobject) { return eng().songTime(); }

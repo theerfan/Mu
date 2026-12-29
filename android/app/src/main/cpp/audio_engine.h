@@ -37,6 +37,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   void close();
   EngineStatus status();
   void setCapture(int channel, float gain) { channel_.store(channel); gain_.store(gain); }
+  void setMonitorGain(float gain) { monitorGain_.store(std::clamp(gain, 0.f, 1.f)); }
   void captureInfo(float* info) const;
   bool disconnected() const { return disconnected_.load(); }
 
@@ -88,7 +89,7 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   void waitCallbackIdle();
   void refreshTimestamps();
   double outputFrameOfInput(long long streamIdx);
-  void scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain);
+  void scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain, bool diagnostic = false);
 
   std::shared_ptr<oboe::AudioStream> out_, in_;
   std::atomic<int> sr_{48000};
@@ -96,6 +97,8 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::vector<float> inBuf_;
   int inChannels_ = 1, outChannels_ = 1;
   InputSelector selector_;
+  GuitarMonitor monitor_;
+  std::atomic<float> monitorGain_{0.f};
   std::atomic<int> channel_{0}, selected_{0};
   std::atomic<float> gain_{1.f}, level_{0.f}, peaks_[InputSelector::MaxChannels]{};
   std::atomic<long long> capturedFrames_{0};
@@ -115,7 +118,8 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   static constexpr int kMaxClicks = 20064;  // beatTimes limit plus count-in
   std::vector<long long> clickFrame_[2]; std::vector<uint8_t> clickAccent_[2];
   std::atomic<int> clickCount_[2]; std::atomic<int> activeBank_{-1}; std::atomic<float> clickGain_{0.5f};
-  std::vector<float> clickHi_, clickLo_;
+  bool diagnostic_[2]{};
+  std::vector<float> clickHi_, clickLo_, beatHi_, beatLo_;
   // backing tracks (double-buffered int16 to halve memory and swap safely without racing the callback)
   std::vector<int16_t> band_[2], guide_[2];
   long long backingPreroll_[2] = {0, 0};

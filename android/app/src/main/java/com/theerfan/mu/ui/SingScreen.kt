@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.theerfan.mu.audio.AudioSession
+import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
@@ -141,6 +142,9 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
 
     var phase by remember { mutableStateOf(SingPhase.SETUP) }
     var speed by remember { mutableFloatStateOf(1f) }
+    val mixPrefs = remember { BackingPrefs(context) }
+    var clickVol by remember { mutableFloatStateOf(mixPrefs.metronome()) }
+    var bandVol by remember { mutableFloatStateOf(vprefs.bandVolume()) }
     var guideVol by remember { mutableFloatStateOf(vprefs.guideVolume()) }
     var octaveFlexible by remember { mutableStateOf(vprefs.octaveFlexible()) }
     var waitMode by remember { mutableStateOf(false) }
@@ -209,14 +213,14 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             val accents = BooleanArray(countInBeats) { it == 0 }
             val leadIn = if (countInBeats > 0) countInBeats * beatSec + 0.35 else 0.05
             NativeAudio.setUserOffsetMs(calStore.effective(AudioSession.route))
-            NativeAudio.setBackingGains(0.65f, guideVol)
+            NativeAudio.setBackingGains(bandVol, guideVol)
             pauseRequested = false
             waitingIndex = null
             skipWaitRequested = false
             runStart = t0
             songTime = t0 - leadIn
             val muteBefore = if (t0 <= 0.05) -VOCAL_PREROLL_SEC else t0 - 0.02
-            if (NativeAudio.startVocal(clickTimes, accents, leadIn - t0, 0.45f, muteBefore, withBacking = true)) {
+            if (NativeAudio.startVocal(clickTimes, accents, leadIn - t0, clickVol * .5f, muteBefore, withBacking = true)) {
                 phase = SingPhase.SINGING
                 runId++
             } else {
@@ -508,6 +512,11 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                                     Text(exercise.title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
                                 }
                                 ChunkyButton("Resume", { startFrom(pos, countInBeats = 2) }, Modifier.width(150.dp), icon = Icons.Filled.PlayArrow, height = 50.dp)
+                            }
+                            Column {
+                                MixLevel("Backing", bandVol) { bandVol = it; vprefs.setBandVolume(it) }
+                                MixLevel("Piano guide", guideVol) { guideVol = it; vprefs.setGuideVolume(it) }
+                                MixLevel("Metronome", clickVol) { clickVol = it; mixPrefs.setMetronome(it) }
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Wait Mode (hold until in tune)", color = MuColors.textDim, modifier = Modifier.weight(1f))

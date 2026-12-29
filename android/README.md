@@ -22,7 +22,7 @@ old one (an APK from before this change needs one uninstall).
 ## First run
 
 1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** keeps recording and playback on USB. If Mu cannot open both, it stays silent. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
-2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Live monitoring stays off. You can replay the short clip captured by **Sound check**.
+2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Live monitoring starts off. You can replay the short clip captured by **Sound check**.
 3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents. When a fading note becomes hard to measure, **Last reading** briefly shows the last reliable value in gray. Pick the string again for a fresh reading.
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
 5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
@@ -30,6 +30,17 @@ old one (an APK from before this change needs one uninstall).
 Watch the label above the playhead. Correct notes turn green. A check means on time, and arrows show early (←) or late (→) with the offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**.
 
 The whole app follows rotation. Switch on **Audio → Keep landscape** to stay sideways across screens, either side up.
+
+## Pause and mix
+
+Tap the fretboard or **Pause**. In landscape, the mixer is beside Resume. In portrait, it sits below Resume.
+
+- **Backing** adjusts the band or your imported recording. It starts at 25% for songs without a saved level.
+- **My guitar** sends a live copy of the selected external input to USB or wired headphones. Play while paused to set it. It starts off for each new session and resets if the route changes. Detection gain only affects the analyzer.
+- **Note guide** controls the synthesized guitar part. **Guide (auto)** sets how loud it gets when you fall behind. Mu saves backing and guide levels per song.
+- **Metronome** controls the count-in and the optional beat during the song. Turn it down to Off for a visual countdown. This level also applies to singing exercises. Calibration and Sound check use their own test levels.
+
+For the Spark GO, start with **My guitar** off and lower **Backing** first. The [GO’s Guitar Volume knob](https://help.positivegrid.com/hc/en-us/articles/13744445585933-USB-Audio-with-Spark-GO) controls the direct signal in headphones. If you need another copy from Mu, raise **My guitar** gradually. The USB round trip can add a short echo.
 
 ## Sound check
 

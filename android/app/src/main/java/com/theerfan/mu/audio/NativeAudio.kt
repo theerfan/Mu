@@ -60,6 +60,7 @@ object NativeAudio {
         lengthSec: Double, prerollSec: Double, pcm: ShortArray?, pcmRate: Int, speed: Double, recStartSec: Double,
     ): Boolean
     /** Backing volumes 0..1 (band, guide); glides smoothly. */
+    external fun setMonitorGain(gain: Float)
     external fun setBackingGains(band: Float, guide: Float)
     external fun stopAll()
     /** Song time (s) of the sound reaching the speaker now. */

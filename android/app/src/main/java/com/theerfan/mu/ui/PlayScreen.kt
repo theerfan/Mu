@@ -53,6 +53,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -181,6 +182,19 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var bandMode by remember { mutableStateOf(bprefs.band(songId)) }
     var guideMode by remember { mutableStateOf(bprefs.guide(songId)) }
     var bandVol by remember { mutableFloatStateOf(bprefs.volume(songId)) }
+    var guideVol by remember { mutableFloatStateOf(bprefs.guideVolume(songId)) }
+    var clickVol by remember { mutableFloatStateOf(bprefs.metronome()) }
+    // Monitoring is opt-in for this song and connection only. Keep it live
+    // while paused so the guitarist can set the level before resuming.
+    val generation = AudioSession.generation
+    val inSong = phase == Phase.PLAYING || phase == Phase.PAUSED
+    val canMonitor = ready && route.canMonitor && inSong
+    var monitorVol by remember(generation, canMonitor) { mutableFloatStateOf(0f) }
+    DisposableEffect(generation, canMonitor) {
+        onDispose {
+            if (canMonitor && generation == AudioSession.generation) NativeAudio.setMonitorGain(0f)
+        }
+    }
     var recStart by remember { mutableFloatStateOf(bprefs.recStart(songId)) }
     var recName by remember { mutableStateOf(bprefs.recordingName(songId)) }
     var recPcm by remember { mutableStateOf<AudioDecoder.Pcm?>(null) }
@@ -233,7 +247,11 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         statusToastUntilMs = System.currentTimeMillis() + durationMs
     }
 
-    fun guideGain() = when (guideMode) { GuideMode.OFF -> 0f; GuideMode.ALWAYS -> 0.55f; GuideMode.AUTO -> 0.6f * struggle.coerceIn(0f, 1f) }
+    fun guideGain() = when (guideMode) {
+        GuideMode.OFF -> 0f
+        GuideMode.ALWAYS -> guideVol
+        GuideMode.AUTO -> guideVol * struggle.coerceIn(0f, 1f)
+    }
     fun bandGain() = if (bandMode == BandMode.OFF) 0f else bandVol
 
     /** Renders the backing for the given tempo/version/settings unless already done. False = can't play. */
@@ -322,7 +340,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val muteBefore = if (t0 <= 0.05) -BACKING_PREROLL_SEC else t0 - 0.02
             // The scorer gets a short tail to evaluate the final attack. Silence the next bar during it.
             val muteAfter = curLoop?.let { it.endInclusive / sp } ?: -1.0
-            if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, 0.6f, muteBefore, muteAfter)) {
+            if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, .5f * clickVol, muteBefore, muteAfter)) {
                 phase = Phase.PLAYING
                 runId++
             } else {
@@ -623,10 +641,11 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 bests = versions.map { progress.best(it.progressKey(songId)) },
                 speed = speed, onSpeed = { speed = it },
                 clickThrough = clickThrough, onClick = { clickThrough = it },
+                clickVol = clickVol, onClickVol = { clickVol = it; bprefs.setMetronome(it) },
                 waitMode = waitMode, onWaitMode = { waitMode = it },
                 autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
                 ready = ready, error = error ?: backingError,
-                speakerTip = clickThrough && route.speaker && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
+                speakerTip = clickThrough && clickVol > 0f && route.speaker && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
                 calibrated = calibrated, routeLabel = route.label,
                 onBack = onBack, onCalibrate = onCalibrate, onTune = { phase = Phase.TUNING },
                 onStart = {
@@ -702,6 +721,34 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         waitMode = waitMode, onWaitMode = { waitMode = it; if (it) practice = true },
                         autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
                         loop = loop, onLoop = { l -> focus = null; loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
+                        mix = {
+                            Column {
+                                Text("MIX", style = OverlineStyle)
+                                MixLevel("Backing", bandGain()) {
+                                    if (bandMode == BandMode.OFF && it > 0f) bandMode = BandMode.SYNTH
+                                    bandVol = it
+                                    bprefs.set(songId, band = bandMode, volume = it)
+                                }
+                                MixLevel("My guitar", monitorVol, enabled = canMonitor, tint = MuColors.cyan) {
+                                    if (canMonitor && generation == AudioSession.generation) {
+                                        monitorVol = it
+                                        NativeAudio.setMonitorGain(it)
+                                    }
+                                }
+                                MixLevel(if (guideMode == GuideMode.AUTO) "Guide (auto)" else "Note guide",
+                                    if (guideMode == GuideMode.OFF) 0f else guideVol) {
+                                    if (guideMode == GuideMode.OFF && it > 0f) guideMode = GuideMode.ALWAYS
+                                    guideVol = it
+                                    bprefs.set(songId, guide = guideMode, guideVolume = it)
+                                }
+                                MixLevel("Metronome", clickVol) { clickVol = it; bprefs.setMetronome(it) }
+                                Text(when {
+                                    !canMonitor -> "My guitar needs a USB or wired input and headphones."
+                                    route.sparkDirect -> "The GO knob sets your direct guitar. My guitar adds a USB copy. Leave it off if you hear an echo."
+                                    else -> "My guitar sends your live input to headphones. Leave it off if your amp already plays it."
+                                }, color = MuColors.textDim, fontSize = 13.sp, lineHeight = 17.sp)
+                            }
+                        },
                         onResume = { playFrom(pos) },
                         onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
                         onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing, audioError = error ?: backingError,
@@ -752,6 +799,7 @@ private fun waitMismatchHint(e: SongEvent, detMidi: Int, missPc: Int, extraPc: I
 private fun ColumnScope.Setup(
     song: Song, versions: List<Version>, selected: Int, onSelect: (Int) -> Unit, bests: List<ProgressStore.Best?>,
     speed: Float, onSpeed: (Float) -> Unit, clickThrough: Boolean, onClick: (Boolean) -> Unit,
+    clickVol: Float, onClickVol: (Float) -> Unit,
     waitMode: Boolean, onWaitMode: (Boolean) -> Unit, autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     ready: Boolean, error: String?, speakerTip: Boolean, calibrated: Boolean, routeLabel: String,
     onBack: () -> Unit, onCalibrate: () -> Unit, onTune: () -> Unit, onStart: () -> Unit, preparing: String?, backing: @Composable () -> Unit,
@@ -849,12 +897,13 @@ private fun ColumnScope.Setup(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Metronome", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
-                    Text("Clicks through the song · count-in is always on", color = MuColors.textMuted, fontSize = 13.sp)
+                    Text("Keep the beat going after the count-in", color = MuColors.textMuted, fontSize = 13.sp)
                 }
                 Switch(checked = clickThrough, onCheckedChange = onClick, colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
                     uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
             }
+            MixLevel(if (clickThrough) "Beat volume" else "Count-in", clickVol, onLevel = onClickVol)
         }
         backing()
         if (speakerTip) Banner("The mic also hears speaker clicks. Headphones give cleaner scoring.", MuColors.cyan)

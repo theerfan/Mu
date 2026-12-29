@@ -130,6 +130,7 @@ function removeRecording() {
   $('removeRecording').hidden = true;
 }
 function choose(song) {
+  muteMonitor();
   pause();
   removeRecording();
   clearScore();
@@ -229,7 +230,8 @@ function seek(t, resume = !!run, lead = false) {
   if (resume) play(lead);
 }
 function preview(event, when, group = 'guide') {
-  if (state.voice) audio.note(event.pitch + state.shift, event.dur / state.speed, 3, when, 1, group);
+  const gain = group === 'guide' ? numeric('guideVol') / 100 : 1;
+  if (state.voice) audio.note(event.pitch + state.shift, event.dur / state.speed, 3, when, gain, group);
   else
     event.notes.forEach((n, k) =>
       audio.note(
@@ -237,7 +239,7 @@ function preview(event, when, group = 'guide') {
         Math.max(0.18, event.dur / state.speed),
         0,
         when + 0.011 * k,
-        0.96 / Math.sqrt(event.notes.length),
+        .96 * gain / Math.sqrt(event.notes.length),
         group,
       ),
     );
@@ -286,6 +288,7 @@ async function play(lead = true) {
     await audio.enable();
     audio.master.gain.value = +$('volume').value;
     if (token !== pendingPlay) return;
+    audio.band.gain.value = state.song.file ? 1 : numeric('bandVol') / 100;
     audio.useRecording(recording);
     if (state.song.file && !recording) throw Error('Select a playable recording.');
     if (state.wait && !audio.mic) throw Error('Enable the mic to use Wait mode.');
@@ -329,7 +332,7 @@ async function play(lead = true) {
     if (audio.mic) resetChart();
     const when = audio.now + (audio.mic && !count ? 0.16 : 0.065) + count * length;
     run.origin = when - pos / speed;
-    for (let i = 0; i < count; i++) audio.click(when - (count - i) * length, i === 0, 'count');
+    for (let i = 0; i < count; i++) audio.click(when - (count - i) * length, i === 0, 'count', numeric('beatVol') / 200);
     pressPlay(true);
     feedback();
     if (state.wait) hold();
@@ -356,12 +359,12 @@ function schedule() {
   }
   while (run.beat < song.beats.length && song.beats[run.beat].t < limit) {
     const beat = song.beats[run.beat++];
-    if (state.click && beat.t >= t - 0.05) audio.click(when(beat), beat.beat === 0);
+    if (state.click && beat.t >= t - 0.05) audio.click(when(beat), beat.beat === 0, 'click', numeric('beatVol') / 200);
   }
   while (run.band < song.backing.length && song.backing[run.band].t < limit) {
     const b = song.backing[run.band++];
     if (!recording && $('band').checked && b.t >= t - 0.05)
-      audio.note(b.midi, b.dur / speed, b.voice, when(b), b.vel * 0.6, 'band');
+      audio.note(b.midi, b.dur / speed, b.voice, when(b), b.vel, 'band');
   }
   if (recording && t >= run.start && t < endTime()) {
     const expected = t + Number($('recStart').value);
@@ -605,6 +608,7 @@ function syncMic() {
   pressed('wait', state.wait);
 }
 function stopMic() {
+  muteMonitor();
   if ($('checkDlg').open) check.close();
   micRequest++;
   if (audio.mic && run) pause();
@@ -647,6 +651,7 @@ async function startMic() {
   return audio.mic;
 }
 function modal(id) {
+  if (id !== 'settingsDlg') muteMonitor();
   pause();
   document.querySelector('dialog[open]')?.close();
   warn();
@@ -923,6 +928,7 @@ for (const id of ['guitar', 'sing'])
     pause();
     clearScore();
     if (drill) setLoop(null);
+    muteMonitor();
     state.voice = id === 'sing';
     pressed('sing', state.voice);
     pressed('guitar', !state.voice);
@@ -948,7 +954,36 @@ for (const [id, delta] of [
     render();
   };
 $('help').onclick = () => modal('helpDlg');
+function muteMonitor() {
+  audio.setMonitor(0);
+  $('monitorVol').value = 0;
+  $('monitorVol').nextElementSibling.textContent = 'Off';
+}
+function canMonitor() {
+  const input = audio.stream?.getAudioTracks()[0];
+  const output = $('outputDevice').selectedOptions[0];
+  return !state.voice && state.song && !state.song.file && audio.inputId && input?.readyState === 'live' &&
+    /USB|Spark GO|interface|guitar|line in/i.test(input.label) && audio.outputId && output?.value === audio.outputId &&
+    /USB|Spark GO|interface|headphone|headset/i.test(output.textContent) &&
+    audio.ctx?.sinkId === audio.outputId && audio.output.gain.value > 0;
+}
+for (const range of $('practiceMix').querySelectorAll('input')) {
+  range.oninput = () => {
+    range.nextElementSibling.textContent = +range.value ? range.value + '%' : 'Off';
+    if (range.id === 'monitorVol') {
+      if (canMonitor()) audio.setMonitor(+range.value / 100);
+      else muteMonitor();
+    }
+  };
+  range.oninput();
+}
 $('settings').onclick = () => {
+  $('monitorRow').hidden = $('monitorHelp').hidden = state.voice;
+  $('monitorVol').disabled = !canMonitor();
+  if ($('monitorVol').disabled) muteMonitor();
+  $('monitorHelp').textContent = $('monitorVol').disabled
+    ? 'For My guitar, enable input and select a USB instrument input and headphone output in Audio.'
+    : 'My guitar adds a live copy. Leave it off if you hear your guitar through the amp already.';
   $('transposeRow').hidden = !state.voice || !!state.song.file;
   modal('settingsDlg');
 };

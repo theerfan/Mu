@@ -1,4 +1,5 @@
 #include "audio_engine.h"
+#include "mu/metronome.h"
 #include <android/log.h>
 #include <time.h>
 #include <algorithm>
@@ -94,10 +95,14 @@ int AudioEngine::openSpark(int fd, int maxInput) {
 void AudioEngine::prepare(int sr) {
   inBuf_.assign(8192 * inChannels_, 0.f);
   selector_ = {};
+  monitorGain_.store(0.f);
+  monitor_.reset();
   capturedFrames_.store(0);
   selected_.store(0); level_.store(0.f);
   for (auto& peak : peaks_) peak.store(0.f);
   tVoiced_.store(false); tDb_.store(-100.f); tFreq_.store(0.f); tConf_.store(0.f);
+  beatHi_ = metronome(sr, true); beatLo_ = metronome(sr, false);
+  // Keep calibration and Sound check transients identical to previous builds.
   makeClick(clickHi_, sr, 1760.f); makeClick(clickLo_, sr, 1175.f);
   play_ = std::make_unique<PlayAnalyzer>(sr);
   tuner_ = std::make_unique<Tuner>(sr);
@@ -178,7 +183,8 @@ void AudioEngine::waitCallbackIdle() {
 }
 
 void AudioEngine::pushCapture(int n, long long fr) {
-  selector_.process(inBuf_.data(), n, inChannels_, channel_.load(), gain_.load(), sampleRate());
+  selector_.process(inBuf_.data(), n, inChannels_, channel_.load(), gain_.load(), sampleRate(),
+                    monitorGain_.load() > 0.f ? &monitor_ : nullptr);
   selected_.store(selector_.selected);
   level_.store(selector_.level);
   for (int i = 0; i < inChannels_; ++i) peaks_[i].store(selector_.peaks[i]);
@@ -204,8 +210,11 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
       disconnected_.store(true);
     if (res && res.value() > 0) pushCapture(res.value(), in_->getFramesRead());
   }
+  const float monitorGain = monitorGain_.load();
+  if (monitorGain == 0.f) monitor_.reset();
   const int bank = activeBank_.load(std::memory_order_acquire);
-  if (bank != clickBank_) { clickBank_ = bank; clickCursor_ = 0; }
+  if (bank != clickBank_) { clickBank_ = bank; clickCursor_ = 0; clickWave_ = nullptr; }
+  const bool diagnostic = bank >= 0 && diagnostic_[bank];
   const int cnt = bank >= 0 ? clickCount_[bank].load(std::memory_order_acquire) : 0;
   const long long* cf = bank >= 0 ? clickFrame_[bank].data() : nullptr;
   const uint8_t* ca = bank >= 0 ? clickAccent_[bank].data() : nullptr;
@@ -221,6 +230,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
   const long long nBand = backing ? (long long)band_[bBank].size() : 0;
   const long long nGuide = backing ? (long long)guide_[bBank].size() : 0;
 
+  if (!backing) bandG_ = guideG_ = 0.f;
   const long long bEnd = backingEndFrame_.load(std::memory_order_relaxed);
   const unsigned tSeq = toneSeq_.load(std::memory_order_acquire);
   if (tSeq != toneSeenSeq_) {
@@ -237,13 +247,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
     const long long f = framesWritten_ + i;
     while (clickCursor_ < cnt && cf[clickCursor_] <= f) {
       if (cf[clickCursor_] >= f - 2) {
-        clickWave_ = ca[clickCursor_] ? clickHi_.data() : clickLo_.data();
-        clickLen_ = (int)clickHi_.size(); clickPos_ = 0; clickAmp_ = ca[clickCursor_] ? gain : 0.7f * gain;
+        const bool accent = ca[clickCursor_];
+        const auto& wave = diagnostic ? (accent ? clickHi_ : clickLo_) : (accent ? beatHi_ : beatLo_);
+        clickWave_ = wave.data();
+        clickLen_ = (int)wave.size(); clickPos_ = 0;
+        clickAmp_ = accent ? gain : (diagnostic ? .7f : .82f) * gain;
       }
       ++clickCursor_;
     }
     float s = 0.f;
     if (clickWave_ && clickPos_ < clickLen_) s = clickWave_[clickPos_++] * clickAmp_;
+    if (monitorGain > 0.f) s += monitor_.next(monitorGain);
     if (backing && f >= bStart && (bEnd < 0 || f < bEnd)) {
       bandG_ += 0.0005f * (bT - bandG_); guideG_ += 0.0005f * (gT - guideG_);   // ~40 ms glide, no zipper noise
       const long long k = f - bOrigin;
@@ -419,12 +433,13 @@ bool AudioEngine::setModeSync(Mode m) {
 }
 
 // ---------------- UI commands ----------------
-void AudioEngine::scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain) {
+void AudioEngine::scheduleClicks(const double* t, const bool* accent, int n, long long songStart, float gain, bool diagnostic) {
   // A quick stop/restart can happen between callbacks. Keep alternating even when
   // activeBank_ was cleared so the callback resets its cursor on the new schedule.
   const int bank = lastScheduledBank_ == 0 ? 1 : 0;
   waitCallbackIdle();
   lastScheduledBank_ = bank;
+  diagnostic_[bank] = diagnostic;
   const int sr = sampleRate();
   n = std::min(n, kMaxClicks);
   for (int i = 0; i < n; ++i) {
@@ -445,7 +460,6 @@ void AudioEngine::setBacking(std::vector<int16_t>&& band, std::vector<int16_t>&&
   band_[next] = std::move(band);
   guide_[next] = std::move(guide);
   backingPreroll_[next] = (long long)std::llround(prerollSec * sampleRate());
-  bandG_ = guideG_ = 0.f;
   backingBank_.store(next, std::memory_order_release);
 }
 
@@ -536,7 +550,7 @@ void AudioEngine::startClicks(const double* t, const bool* accent, int n, double
   const long long start = framesWrittenA_.load() + (long long)(leadInSec * sr);
   songStartFrame_.store(start);
   backingPlaying_.store(false, std::memory_order_release);
-  scheduleClicks(t, accent, n, start, gain);
+  scheduleClicks(t, accent, n, start, gain, true);
   if (collect && collector_) { collector_->reset(); setModeSync(Mode::Calibrate); }
 }
 

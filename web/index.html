@@ -100,7 +100,14 @@
 <dialog id="settingsDlg">
   <h2>Practice settings</h2>
   <label class="chartOnly">Count-in <select id="count"><option value="0">Off</option><option value="2">2 beats</option><option value="4" selected>4 beats</option></select></label>
-  <label>Volume <input id="volume" type="range" min="0" max="1" value=".75" step=".01"></label>
+  <label>Playback volume <input id="volume" type="range" min="0" max="1" value=".75" step=".01"></label>
+  <div class="chartOnly" id="practiceMix">
+    <label>Backing <input type="range" id="bandVol" min="0" max="100" value="25"><output></output></label>
+    <label id="monitorRow">My guitar <input type="range" id="monitorVol" min="0" max="100" value="0" disabled><output></output></label>
+    <label>Note guide <input type="range" id="guideVol" min="0" max="100" value="22"><output></output></label>
+    <label>Metronome <input type="range" id="beatVol" min="0" max="100" value="30"><output></output></label>
+    <small id="monitorHelp"></small>
+  </div>
   <label id="transposeRow">Vocal key (semitones)<input id="transpose" type="number" min="-24" max="24" value="0"></label>
   <label class="chartOnly">Mic offset (ms)<input id="offset" type="number" min="-500" max="1000" value="0" step="5"></label>
   <p class="chartOnly">Use headphones with the mic on. Increase the offset if your notes consistently register late.</p>
