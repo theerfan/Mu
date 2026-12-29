@@ -1,0 +1,130 @@
+import wasm from '../dist/engine.wasm';
+import worklet from './capture.worklet';
+import { clamp } from './song.mjs';
+
+export class Audio {
+  sources = new Map();
+  cache = new Map();
+  constructor() {
+    const module = new WebAssembly.Module(Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0)));
+    this.core = new WebAssembly.Instance(module, {
+      wasi_snapshot_preview1: {
+        fd_write: () => 8,
+        fd_close: () => 8,
+        fd_seek: () => 8,
+        random_get: (p, n) => {
+          crypto.getRandomValues(new Uint8Array(this.core.memory.buffer, p, n));
+          return 0;
+        },
+      },
+    }).exports;
+    this.core._initialize();
+  }
+  get now() {
+    return this.ctx?.currentTime ?? 0;
+  }
+  get mic() {
+    return !!this.stream;
+  }
+  get outputDelay() {
+    return this.ctx?.outputLatency || this.ctx?.baseLatency || 0;
+  }
+  async enable() {
+    if (!this.ctx) {
+      const ctx = (this.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }));
+      this.core.init(ctx.sampleRate);
+      this.master = ctx.createGain();
+      this.master.gain.value = 0.75;
+      this.master.connect(ctx.destination);
+    }
+    if (this.ctx.state !== 'running') await this.ctx.resume();
+  }
+  write(samples) {
+    new Float32Array(this.core.memory.buffer, this.core.buffer(), samples.length).set(samples);
+  }
+  rows(n) {
+    return new Float32Array(this.core.memory.buffer, this.core.results(), n * 8);
+  }
+  async connect(onBlock, onEnd) {
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw Error('Microphone unavailable here. Open Mu in Chrome or on localhost.');
+    await this.enable();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+      },
+    });
+    try {
+      const ctx = this.ctx;
+      if (!this.moduleLoaded) {
+        await ctx.audioWorklet.addModule('data:text/javascript;charset=utf-8,' + encodeURIComponent(worklet));
+        this.moduleLoaded = true;
+      }
+      this.source = ctx.createMediaStreamSource(stream);
+      this.capture = new AudioWorkletNode(ctx, 'mu-capture', {
+        channelCount: 1,
+        channelCountMode: 'explicit',
+      });
+      this.capture.port.onmessage = (e) => {
+        if (stream === this.stream) onBlock(e.data);
+      };
+      this.source.connect(this.capture);
+      this.capture.connect(ctx.destination); // Worklet outputs silence. Never monitor the mic.
+      this.stream = stream;
+      stream.getAudioTracks()[0].onended = onEnd;
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw e;
+    }
+  }
+  disconnect() {
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.source?.disconnect();
+    this.capture?.disconnect();
+    this.capture?.port.close();
+    this.stream = this.capture = this.source = null;
+  }
+  playBuffer(buffer, time, gain, group) {
+    const node = this.ctx.createBufferSource();
+    node.buffer = buffer;
+    const level = this.ctx.createGain();
+    level.gain.value = gain;
+    node.connect(level).connect(this.master);
+    this.sources.set(node, group);
+    node.onended = () => this.sources.delete(node);
+    node.start(Math.max(time, this.now));
+  }
+  stop(group) {
+    for (const [node, kind] of this.sources)
+      if (!group || group === kind) {
+        node.stop();
+        this.sources.delete(node);
+      }
+  }
+  click(time, downbeat, group = 'click') {
+    const key = downbeat ? 'accent' : 'tick';
+    if (!this.cache.has(key)) {
+      const buf = this.ctx.createBuffer(1, 2048, 44100);
+      const x = buf.getChannelData(0);
+      for (let i = 0; i < x.length; i++)
+        x[i] = Math.sin((i * 2 * Math.PI * (downbeat ? 1640 : 1100)) / 44100) * Math.exp(-i / 290);
+      this.cache.set(key, buf);
+    }
+    this.playBuffer(this.cache.get(key), time, downbeat ? 0.36 : 0.22, group);
+  }
+  note(midi, duration, voice, time, gain, group = 'guide') {
+    const dur = clamp(Math.round(duration * 20) / 20, 0.08, 4);
+    const key = [midi, dur, voice].join('-');
+    if (!this.cache.has(key)) {
+      const ptr = this.core.render(midi, dur, voice);
+      const buf = this.ctx.createBuffer(1, this.core.length(), 44100);
+      buf.copyToChannel(new Float32Array(this.core.memory.buffer, ptr, buf.length), 0);
+      if (this.cache.size >= 96) this.cache.delete(this.cache.keys().next().value);
+      this.cache.set(key, buf);
+    }
+    this.playBuffer(this.cache.get(key), time, gain, group);
+  }
+}

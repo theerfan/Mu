@@ -1,4 +1,6 @@
-# Guitar practice app — DSP proof of concept
+# Mu · Guitar and singing practice
+
+**Browser on Mac, Windows or Linux** — Open the standalone `Mu.html` build in a browser. Drop in your own score, text tab or audio recording. [Web features, controls and build instructions](web/README.md)
 
 **Android app: [download the latest APK](https://github.com/theerfan/Mu/releases/latest/download/mu.apk)** (rebuilt on every push to
 `main`; see [Releases](https://github.com/theerfan/Mu/releases/latest)). Details in [`android/README.md`](android/README.md).
@@ -17,10 +19,11 @@ dsp/tools/bench.cpp       per-call benchmark + allocation counter for every anal
 dsp/test/run_tests.sh     builds, synthesises, asserts results
 dsp/test/chord_table.sh   chord score matrix (audio x expected) as markdown
 dsp/test/results.txt      latest test output;  dsp/test/bench.txt  latest benchmark
+web/                      offline browser app, WASM bridge and browser tests
 importer/                 Guitar Pro / MusicXML -> song JSON (Node + alphaTab), see "Song importer"
 core/                     platform-free practice core: PlayAnalyzer (scoring), Tuner, calibration math, SPSC queues
 android/                  Android app (Kotlin/Compose + Oboe/NDK), see android/README.md
-dist/                     built APK (gitignored): dist/mu-debug.apk via android/build_apk.sh
+dist/                     local builds (gitignored) of Mu.html and mu-debug.apk
 ```
 
 **Android app**: see [`android/README.md`](android/README.md) for build, sideloading, loading songs, and known gaps.
@@ -96,7 +99,7 @@ PASS  single G3 @48000Hz -> G3 -0.0c onset 0.267s (truth 0.250s, onsets=1)
 PASS  single E4 @48000Hz -> E4 -0.0c onset 0.267s (truth 0.250s, onsets=1)
 PASS  single E2 @22050Hz -> E2 +0.0c onset 0.267s (truth 0.250s, onsets=1)
 PASS  single A2 @22050Hz -> A2 +0.0c onset 0.267s (truth 0.250s, onsets=1)
-XFAIL single G3 @22050Hz -> G3 +0.0c onset 0.267s (truth 0.250s, onsets=2)
+PASS  single G3 @22050Hz -> G3 +0.0c onset 0.267s (truth 0.250s, onsets=1)
 PASS  single E4 @22050Hz -> E4 -0.0c onset 0.267s (truth 0.250s, onsets=1)
 PASS  sequence E2 A2 G3 E4 (truth onsets .3 1.1 1.9 2.7) -> E2 A2 G3 E4 
 PASS  Cmaj audio vs expected Cmaj score=0.878 expected match
@@ -129,12 +132,12 @@ PASS  G after Em (prev ringing) vs G score=0.800 expected match
 PASS  G after Em (prev ringing) vs Em score=0.002 expected nomatch
 PASS  G after C (prev ringing) vs G score=0.829 expected match
 PASS  G after C (prev ringing) vs C score=0.001 expected nomatch
-== 42 passed, 0 failed, 1 known failures (XFAIL)
+== 43 passed, 0 failed
 ```
 
-After the Task 3 retune, 7 shared-note chord checks were expected failures (XFAIL). With the strict note-level test
-they all pass again, plus the 7 new maj/maj7 checks. The one remaining XFAIL is a 22.05 kHz synthetic note that gets a
-second onset in its tail (the GuitarSet-tuned onset detector is more sensitive; 44.1/48 kHz are the target rates).
+The 22.05 kHz test used to detect an extra attack during a decaying note. The detector now compensates for
+the larger fraction of FFT bins below 5 kHz at lower sample rates. The threshold scale stays unchanged at
+44.1 and 48 kHz. A separate streaming test checks that a softer second pluck of the same note still registers.
 
 ### Chord score matrix (`dsp/test/chord_table.sh`; bold = correct expectation)
 Before (v0: cosine × coverage, threshold 0.75). Note the false matches, e.g. C audio vs expected Em = 0.826,
@@ -233,14 +236,14 @@ the analysis thread (not the audio callback). Cheap wins if needed: FFT-based YI
 
 ## Song importer (`importer/`)
 Converts tabs into the song JSON schema (ARCHITECTURE.md §6). Parsing is done by
-[alphaTab](https://alphatab.net) (`@coderline/alphatab` 1.8, MPL-2.0) running in Node; `mu-import.mjs` maps its
+[alphaTab](https://alphatab.net) (`@coderline/alphatab` 1.8, MPL-2.0) running in Node or the browser. `score.mjs` maps its
 model to our schema (tempo map → absolute seconds, string numbering 1 = high E, techniques, ties, sections).
 ```
 cd importer && npm install
 node mu-import.mjs song.gp5 -o song.json        # .gp (GP7/8), .gpx (GP6), .gp5/.gp4/.gp3, .musicxml/.xml/.mxl, .tex
 node mu-import.mjs song.gp --list               # list tracks
 node mu-import.mjs song.gp --track 1 -o song.json
-npm test                                         # 10 assertions over the sample files
+npm test                                         # 11 assertions over the sample files
 ```
 | Format | Reader | Tested with |
 |---|---|---|

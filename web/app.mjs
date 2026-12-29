@@ -1,0 +1,874 @@
+import etude from '../importer/samples/chord_etude.json';
+import exercise1 from '../importer/samples/exercise1.json';
+import exercise2 from '../importer/samples/exercise2.json';
+import { prepare, importFile, textTab, pcs, noteName, standard, lowerBound, at, clamp } from './song.mjs';
+import { Audio } from './audio.mjs';
+import { recordingSong, waveform } from './recording.mjs';
+import { icon } from './icons.mjs';
+import { cover, draw } from './chart.mjs';
+
+const $ = (id) => document.getElementById(id);
+const pressed = (id, value) => $(id).setAttribute('aria-pressed', String(value));
+const time = (t) =>
+  Math.floor(Math.max(0, t) / 60) + ':' + String(Math.floor(Math.max(0, t)) % 60).padStart(2, '0');
+const numeric = (id) => clamp(Number($(id).value), Number($(id).min), Number($(id).max));
+const library = [exercise1, etude, exercise2].map((s) => prepare(s));
+const audio = new Audio(),
+  core = audio.core;
+const state = {
+  song: null,
+  pos: 0,
+  speed: 1,
+  zoom: 1,
+  voice: false,
+  shift: 0,
+  wait: false,
+  guide: true,
+  click: false,
+  loop: null,
+  marks: new Map(),
+  trace: [],
+};
+let run = null,
+  recording = null,
+  positionAt,
+  connecting = false,
+  pendingPlay = 0;
+let drag = false,
+  tunerOwnsMic = false,
+  micRequest = 0,
+  loadRequest = 0;
+const rail = $('seek').parentElement;
+
+function warn(message = '') {
+  const dlg = document.querySelector('dialog[open] .error');
+  if (dlg) dlg.textContent = message;
+  else {
+    $('alert').hidden = !message;
+    $('alert').firstElementChild.textContent = message;
+  }
+}
+function feedback(message = '', bad = false) {
+  $('feedback').textContent = message;
+  $('feedback').classList.toggle('bad', bad);
+}
+function mark(i, correct) {
+  state.hits += Number(correct) - Number(state.marks.get(i) ?? false);
+  state.marks.set(i, correct);
+  $('score').hidden = false;
+  const hits = state.hits;
+  $('score').textContent = hits + ' / ' + state.marks.size;
+}
+function clearScore() {
+  state.hits = 0;
+  state.marks.clear();
+  state.trace.length = 0;
+  $('score').hidden = true;
+  feedback();
+}
+function render() {
+  const { song, pos, speed } = state;
+  const section = at(song.sections, pos);
+  if (song.file) {
+    $('bar').textContent = pos.toFixed(2) + ' s';
+  } else {
+    const beat = at(song.beats, pos);
+    $('bar').textContent = 'Bar ' + (beat.bar + 1) + ' / ' + (song.beats.at(-1).bar + 1);
+    $('meter').textContent = beat.num + '/' + beat.den;
+    $('bpm').textContent = Math.round(at(song.map, pos).bpm * speed) + ' BPM';
+  }
+  if ($('section').textContent !== section.name) $('section').textContent = section.name;
+  if (!drag) $('seek').value = Math.max(0, pos);
+  rail.style.setProperty('--value', clamp(pos / song.end, 0, 1) * 100 + '%');
+  $('elapsed').textContent = time(pos);
+  $('speed').textContent = Math.round(speed * 100) + '%';
+  $('slower').disabled = speed <= 0.4;
+  $('faster').disabled = speed >= 1.5;
+  $('zoomIn').disabled = state.zoom >= 3;
+  $('zoomOut').disabled = state.zoom <= 0.5;
+  for (const b of $('sections').children)
+    b.setAttribute('aria-pressed', String(+b.dataset.start === section.t));
+  positionAt = song.file ? waveform($('chart'), state) : draw($('chart'), state);
+}
+function pressPlay(playing) {
+  icon($('play'), playing ? 'pause' : 'play');
+  $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  $('play').title = (playing ? 'Pause' : 'Play') + ' (Space)';
+}
+function removeRecording() {
+  if (recording) {
+    recording.onerror = null;
+    recording.pause();
+    URL.revokeObjectURL(recording.src);
+    recording = null;
+  }
+  $('recording').value = '';
+  $('recStart').value = 0;
+  $('removeRecording').hidden = true;
+}
+function choose(song) {
+  pause();
+  removeRecording();
+  clearScore();
+  warn();
+  state.song = song;
+  state.pos = 0;
+  state.shift = 0;
+  $('transpose').value = 0;
+  document.body.classList.toggle('audioOnly', !!song.file);
+  for (const [id, label] of [
+    ['prev', 'Previous'],
+    ['next', 'Next'],
+  ]) {
+    $(id).title = label + (song.file ? ' 5 seconds' : ' note');
+    $(id).setAttribute('aria-label', $(id).title);
+  }
+  $('stepHint').textContent = song.file ? 'Skip 5 seconds' : 'Step through notes';
+  if (song.file) {
+    stopMic();
+    attach(song.file);
+  }
+  song.low = song.events.reduce((m, e) => Math.min(m, e.pitch), 127);
+  song.high = song.events.reduce((m, e) => Math.max(m, e.pitch), 0);
+  if (song.high - song.low < 6) {
+    song.low -= 3;
+    song.high += 3;
+  }
+  cover($('cover'), library.indexOf(song));
+  $('title').textContent = song.title;
+  $('track').textContent = song.artist ? song.artist + ' · ' + song.track : song.track;
+  const tuning = song.file
+    ? ''
+    : song.tuning.join() === standard.join()
+      ? 'Standard'
+      : song.tuning.map((x) => pcs[x % 12]).join(' ');
+  $('setup').textContent = song.file ? 'Audio only' : tuning + (song.capo ? ' · Capo ' + song.capo : '');
+  $('setup').title = $('setup').textContent;
+  $('track').title = $('track').textContent;
+  $('bandRow').hidden = !song.backing.length;
+  $('seek').max = song.end;
+  $('duration').textContent = time(song.end);
+  $('sections').replaceChildren();
+  $('ticks').replaceChildren();
+  for (const s of song.sections) {
+    const b = document.createElement('button');
+    b.textContent = s.name;
+    b.dataset.start = s.t;
+    b.onclick = () => {
+      if (state.loop) setLoop(s);
+      seek(s.t);
+    };
+    $('sections').append(b);
+    if (s.t > 0) {
+      const tick = document.createElement('i');
+      tick.style.left = (s.t / song.end) * 100 + '%';
+      $('ticks').append(tick);
+    }
+  }
+  setLoop(null);
+  render();
+}
+function setLoop(range) {
+  state.loop = range;
+  pressed('loop', !!range);
+  $('clearLoop').hidden = !range;
+  $('clearLoop').title = range ? time(range.t) + ' – ' + time(range.end) : '';
+  rail.style.setProperty('--a', range ? (range.t / state.song.end) * 100 + '%' : '0%');
+  rail.style.setProperty('--b', range ? (range.end / state.song.end) * 100 + '%' : '0%');
+}
+function startTime() {
+  return state.loop?.t ?? 0;
+}
+function endTime() {
+  return state.loop?.end ?? state.song.end;
+}
+function clock() {
+  return state.song.file ? recording.currentTime : (audio.now - audio.outputDelay - run.origin) * state.speed;
+}
+function pause() {
+  pendingPlay++;
+  if (run && !run.held && (!state.song.file || recording)) state.pos = clamp(clock(), run.start, endTime());
+  if (run) cancelAnimationFrame(run.frame);
+  run = null;
+  audio.stop();
+  recording?.pause();
+  $('skip').hidden = true;
+  pressPlay(false);
+  if (state.song) render();
+}
+function seek(t, resume = !!run, lead = false) {
+  pause();
+  state.pos = clamp(t, startTime(), endTime());
+  clearScore();
+  render();
+  if (resume) play(lead);
+}
+function preview(event, when, group = 'guide') {
+  if (state.voice) audio.note(event.pitch + state.shift, event.dur / state.speed, 3, when, 1, group);
+  else
+    event.notes.forEach((n, k) =>
+      audio.note(
+        n.midi,
+        Math.max(0.18, event.dur / state.speed),
+        0,
+        when + 0.011 * k,
+        0.96 / Math.sqrt(event.notes.length),
+        group,
+      ),
+    );
+}
+function step(delta) {
+  if (state.song.file) {
+    const dest = state.pos + delta * 5;
+    seek(dest, !!run && dest < endTime());
+    return;
+  }
+  if (run?.held && delta > 0) {
+    advance(false);
+    return;
+  }
+  const ev = state.song.events;
+  const i = delta > 0 ? lowerBound(ev, state.pos + 0.005) : lowerBound(ev, state.pos - 0.005) - 1;
+  const e = ev[i];
+  if (e && e.t >= startTime() && e.t < endTime()) jump(e);
+  else seek(delta > 0 ? endTime() : startTime(), false);
+}
+async function jump(event) {
+  seek(event.t, false);
+  try {
+    await audio.enable();
+    if (!run) preview(event, audio.now, 'preview');
+  } catch (e) {
+    warn(e.message);
+  }
+}
+function resetChart() {
+  const { events } = state.song;
+  core.beginChart();
+  if (!state.voice && !state.wait) {
+    for (let i = run.base; i < run.to; i++) {
+      const event = events[i];
+      audio.write(event.notes.map((n) => n.midi));
+      core.attack(event.t / state.speed, event.notes.length);
+    }
+    core.startChart();
+  }
+}
+async function play(lead = true) {
+  if (run) return;
+  const token = ++pendingPlay;
+  try {
+    await audio.enable();
+    audio.master.gain.value = +$('volume').value;
+    if (token !== pendingPlay) return;
+    if (state.song.file && !recording) throw Error('Select a playable recording.');
+    if (state.wait && !audio.mic) throw Error('Enable the mic to use Wait mode.');
+    if (state.pos >= endTime() - 0.001 || state.pos < startTime()) state.pos = startTime();
+    const { pos, song, speed } = state;
+    if (song.file) {
+      recording.currentTime = pos;
+      recording.volume = +$('volume').value;
+      recording.preservesPitch = true;
+      recording.playbackRate = speed;
+      run = { start: pos };
+      pressPlay(true);
+      await recording.play();
+      if (token === pendingPlay) run.frame = requestAnimationFrame(frame);
+      return;
+    }
+    const base = lowerBound(song.events, pos - 0.001),
+      to = lowerBound(song.events, endTime() - 1e-6);
+    if (state.wait && base >= to) throw Error('No targets left in this passage. Restart or change the loop.');
+    if (pos === startTime()) clearScore();
+    const beat = at(song.beats, pos),
+      length = ((60 / at(song.map, pos).bpm) * 4) / beat.den / speed;
+    const count = lead && !state.wait ? +$('count').value : 0;
+    audio.stop();
+    run = {
+      base,
+      to,
+      next: base,
+      beat: lowerBound(song.beats, pos - 0.001),
+      band: lowerBound(song.backing, pos - 0.001),
+      start: pos,
+      held: false,
+      firstBeat: length,
+      recordingStarted: false,
+      hits: 0,
+    };
+    if (audio.mic) resetChart();
+    const when = audio.now + (audio.mic && !count ? 0.16 : 0.065) + count * length;
+    run.origin = when - pos / speed;
+    for (let i = 0; i < count; i++) audio.click(when - (count - i) * length, i === 0, 'count');
+    pressPlay(true);
+    feedback();
+    if (state.wait) hold();
+    else {
+      schedule();
+      run.frame = requestAnimationFrame(frame);
+    }
+  } catch (e) {
+    if (token === pendingPlay) {
+      pause();
+      warn(e.message);
+    }
+  }
+}
+function schedule() {
+  if (!run || run.held) return;
+  const { song, speed } = state;
+  const t = (audio.now - run.origin) * speed;
+  const limit = Math.min(t + 0.16 * speed, endTime());
+  const when = (v) => run.origin + v.t / speed;
+  while (run.next < run.to && song.events[run.next].t < limit) {
+    const ev = song.events[run.next++];
+    if (state.guide && ev.t >= t - 0.05) preview(ev, when(ev));
+  }
+  while (run.beat < song.beats.length && song.beats[run.beat].t < limit) {
+    const beat = song.beats[run.beat++];
+    if (state.click && beat.t >= t - 0.05) audio.click(when(beat), beat.beat === 0);
+  }
+  while (run.band < song.backing.length && song.backing[run.band].t < limit) {
+    const b = song.backing[run.band++];
+    if (!recording && $('band').checked && b.t >= t - 0.05)
+      audio.note(b.midi, b.dur / speed, b.voice, when(b), b.vel * 0.6, 'band');
+  }
+  if (recording && t >= run.start && t < endTime()) {
+    const expected = t + Number($('recStart').value);
+    if (!run.recordingStarted) {
+      run.recordingStarted = true;
+      recording.currentTime = expected;
+      recording.playbackRate = speed;
+      recording.preservesPitch = true;
+      recording.volume = +$('volume').value;
+      recording.play().catch((e) => {
+        if (e.name !== 'AbortError') warn('Recording could not play. ' + e.message);
+      });
+    } else if (!recording.paused && Math.abs(recording.currentTime - expected) > 0.12)
+      recording.currentTime = expected;
+  }
+}
+function frame() {
+  if (!run || run.held) return;
+  if (state.song.file && !recording) {
+    run = null;
+    pressPlay(false);
+    return;
+  }
+  const t = clock();
+  state.pos = Math.min(t, endTime());
+  if (state.song.file) {
+    render();
+    if (recording.ended || t >= endTime()) complete();
+    else run.frame = requestAnimationFrame(frame);
+    return;
+  }
+  if (t < run.start) {
+    feedback('Count in · ' + Math.ceil((run.start - t) / state.speed / run.firstBeat));
+    run.counting = true;
+  } else if (run.counting) {
+    feedback();
+    run.counting = false;
+  }
+  schedule();
+  render();
+  if (t >= endTime() + (audio.mic && !state.voice ? 0.32 * state.speed : 0)) {
+    if (audio.mic && !state.voice) {
+      let n;
+      do {
+        n = core.finish();
+        judge(n);
+      } while (n === 64);
+    }
+    complete();
+  } else run.frame = requestAnimationFrame(frame);
+}
+function complete() {
+  pause();
+  state.pos = startTime();
+  render();
+  if (state.loop) {
+    play(false);
+    return;
+  }
+  const hits = state.hits;
+  const total = state.marks.size;
+  $('stats').textContent = total
+    ? hits + ' of ' + total + ' targets matched (' + Math.round((hits / total) * 100) + '%).'
+    : state.song.title + ' · ' + time(state.song.end);
+  $('resultsDlg').showModal();
+}
+function hold() {
+  const ev = state.song.events[run.next];
+  state.pos = ev.t;
+  run.held = true;
+  run.since = audio.now;
+  run.hits = 0;
+  const notes = ev.notes.map((n) => n.midi);
+  const prev = state.song.events[run.next - 1];
+  if (!state.voice) {
+    audio.write(notes);
+    core.target(notes.length, run.next > run.base && prev.notes.map((n) => n.midi).join() === notes.join());
+  }
+  feedback(
+    state.voice
+      ? 'Sing ' + noteName(ev.pitch + state.shift)
+      : 'Play ' + (ev.chord || notes.map(noteName).join(' ')),
+  );
+  $('skip').hidden = false;
+  render();
+}
+function advance(ok) {
+  if (!run?.held) return;
+  mark(run.next, ok);
+  if (++run.next >= run.to) complete();
+  else hold();
+}
+function mismatch(midi, missing, extra) {
+  if (midi >= 0) return 'Heard ' + noteName(midi);
+  return (
+    [missing >= 0 ? 'Missing ' + pcs[missing] : '', extra >= 0 ? 'Extra ' + pcs[extra] : '']
+      .filter(Boolean)
+      .join(' · ') || 'Try that chord again'
+  );
+}
+function judge(n) {
+  const rows = audio.rows(n);
+  for (let k = 0; k < n; k++) {
+    const [index, kind, grade, dt, midi, missing, extra] = rows.subarray(k * 8, k * 8 + 7);
+    if (index < 0) continue;
+    mark(run.base + index, kind === 0);
+    const timing = grade === 0 ? 'Perfect' : Math.abs(Math.round(dt)) + ' ms ' + (dt < 0 ? 'early' : 'late');
+    feedback([timing, 'Octave off', mismatch(midi, missing, extra), 'Miss'][kind], kind !== 0);
+  }
+}
+function micBlock({ samples, time }) {
+  audio.write(samples);
+  if ($('tuneDlg').open) {
+    const freq = core.tune(samples.length);
+    if (freq < 0) return;
+    const midi = 69 + 12 * Math.log2(freq / 440),
+      cents = Math.round(100 * (midi - Math.round(midi)));
+    $('pitch').textContent = freq ? noteName(Math.round(midi)) : '—';
+    $('cents').textContent = freq
+      ? Math.round(freq) + ' Hz · ' + (cents > 0 ? '+' : '') + cents + ' cents'
+      : 'Play one string';
+    $('needle').style.left = (freq ? 50 + cents : 50) + '%';
+    $('pitch').style.color = freq && Math.abs(cents) <= 5 ? 'var(--green)' : '';
+    return;
+  }
+  if (!run || state.song.file) return;
+  const t = time - run.origin - audio.outputDelay - numeric('offset') / 1000;
+  if (run.held && time < run.since) return;
+  if (!state.voice) {
+    if (!run.held) judge(core.score(samples.length, t));
+    else if (core.listen(samples.length)) {
+      const [matched, midi, missing, extra] = audio.rows(1);
+      if (matched) advance(true);
+      else if (time > run.since + 0.18) feedback(mismatch(midi, missing, extra), true);
+    }
+    return;
+  }
+  const count = core.sing(samples.length, t),
+    rows = audio.rows(count);
+  for (let i = 0; i < count; i++) {
+    const [s, midi] = rows.subarray(i * 8, i * 8 + 2);
+    const pos = s * state.speed;
+    const ev = run.held ? state.song.events[run.next] : at(state.song.events, pos);
+    const cents = Math.round((midi - ev.pitch - state.shift) * 100);
+    const good = midi >= 0 && Math.abs(cents) <= 50;
+    if (run.held) {
+      run.hits = good ? run.hits + 1 : 0;
+      if (run.hits >= 12) {
+        advance(true);
+        return;
+      }
+      if (midi >= 0)
+        feedback(
+          'Sing ' +
+            noteName(ev.pitch + state.shift) +
+            ' · ' +
+            (good ? 'Hold' : cents > 0 ? 'Lower' : 'Higher'),
+          !good,
+        );
+    } else {
+      state.trace.push([pos, midi]);
+      if (state.trace.length > 650) state.trace.shift();
+      if (pos < Math.max(run.start, ev.t) || pos >= endTime() || pos > ev.t + Math.max(ev.dur, 0.12))
+        continue;
+      const index = lowerBound(state.song.events, ev.t);
+      if (run.vocalIndex !== index) {
+        run.vocalIndex = index;
+        run.hits = 0;
+        mark(index, false);
+      }
+      run.hits = good ? run.hits + 1 : 0;
+      if (
+        run.hits >= Math.min(6, Math.max(1, Math.floor((ev.dur / state.speed) * 30))) &&
+        !state.marks.get(index)
+      )
+        mark(index, true);
+      if (midi >= 0)
+        feedback(
+          noteName(Math.round(midi)) + ' · ' + (good ? 'In tune' : cents > 0 ? 'Sharp' : 'Flat'),
+          !good,
+        );
+    }
+  }
+}
+
+function syncMic() {
+  const live = audio.mic;
+  pressed('mic', live);
+  icon($('mic').firstElementChild, live ? 'mic' : 'micOff');
+  $('mic').lastElementChild.textContent = live ? 'Mic on' : 'Mic off';
+  $('tuneMic').hidden = live;
+  if (!live) state.wait = false;
+  pressed('wait', state.wait);
+}
+function stopMic() {
+  micRequest++;
+  if (audio.mic && run) pause();
+  audio.disconnect();
+  syncMic();
+}
+async function startMic() {
+  if (audio.mic || connecting) return audio.mic;
+  const request = ++micRequest;
+  connecting = true;
+  $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = true;
+  warn();
+  try {
+    await audio.connect(micBlock, () => {
+      stopMic();
+      warn('The microphone disconnected.');
+    });
+    if (document.hidden || request !== micRequest) stopMic();
+  } catch (e) {
+    warn(
+      e.name === 'NotAllowedError'
+        ? 'Mic access is blocked. Allow it in browser settings or play without it.'
+        : e.message,
+    );
+  } finally {
+    connecting = false;
+    $('mic').disabled = $('wait').disabled = $('tuneMic').disabled = false;
+    syncMic();
+  }
+  return audio.mic;
+}
+function modal(id) {
+  pause();
+  document.querySelector('dialog[open]')?.close();
+  warn();
+  const dialog = $(id);
+  const error = dialog.querySelector('.error');
+  if (error) error.textContent = '';
+  dialog.showModal();
+}
+function list(id, items, label, detail, chooseItem, active) {
+  const el = $(id).querySelector('.list');
+  el.replaceChildren();
+  for (const item of items) {
+    const b = document.createElement('button'),
+      small = document.createElement('small');
+    b.textContent = label(item);
+    small.textContent = detail(item);
+    b.append(small);
+    b.setAttribute('aria-pressed', String(item === active));
+    b.onclick = () => {
+      $(id).close();
+      chooseItem(item);
+    };
+    el.append(b);
+  }
+}
+function songs(tracks = library) {
+  $('songsDlg').querySelector('h2').textContent = tracks === library ? 'Choose a song' : 'Choose a track';
+  list(
+    'songsDlg',
+    tracks,
+    (s) => s.title,
+    (s) => s.track + ' · ' + time(s.end),
+    choose,
+    state.song,
+  );
+  modal('songsDlg');
+}
+function openLoop() {
+  const section = at(state.song.sections, state.pos);
+  modal('loopDlg');
+  $('a').value = (state.loop?.t ?? section.t).toFixed(3);
+  $('b').value = (state.loop?.end ?? section.end).toFixed(3);
+  $('unloop').hidden = !state.loop;
+  list(
+    'loopDlg',
+    state.song.sections,
+    (s) => s.name,
+    (s) => time(s.t) + ' – ' + time(s.end),
+    (s) => applyLoop(s),
+    state.loop,
+  );
+}
+function applyLoop(s) {
+  if (
+    s &&
+    (!(s.t >= 0 && s.t < s.end && s.end <= state.song.end + 0.0005) ||
+      (!state.song.file &&
+        lowerBound(state.song.events, s.t - 0.001) >= lowerBound(state.song.events, s.end - 1e-6)))
+  ) {
+    warn(
+      state.song.file
+        ? 'Select a range within the recording.'
+        : 'Select a range within the song that includes at least one note.',
+    );
+    return;
+  }
+  $('loopDlg').close();
+  setLoop(s);
+  if (s) seek(s.t, false);
+  else render();
+}
+async function loadFile(file) {
+  if (!file) return;
+  const request = ++loadRequest;
+  modal('openDlg');
+  $('choose').disabled = true;
+  try {
+    const isAudio =
+      file.type.startsWith('audio/') || /\.(mp3|ogg|wav|aac|m4a|flac|opus|aiff)$/i.test(file.name);
+    const tracks = isAudio ? [await recordingSong(file)] : await importFile(file);
+    if (request !== loadRequest || !$('openDlg').open) return;
+    library.unshift(...tracks);
+    $('openDlg').close();
+    if (tracks.length > 1) songs(tracks);
+    else choose(tracks[0]);
+  } catch (e) {
+    if (request === loadRequest && $('openDlg').open) warn('Could not open that file. ' + e.message);
+  } finally {
+    $('choose').disabled = false;
+    $('file').value = '';
+  }
+}
+document.querySelectorAll('[data-icon]').forEach((el) => icon(el, el.dataset.icon));
+document.querySelectorAll('dialog').forEach((d) => {
+  const close = document.createElement('button');
+  icon(close, 'close');
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.onclick = () => d.close();
+  d.append(close);
+  d.onclick = (e) => {
+    if (e.target === d && !d.matches(':hover')) d.close();
+  };
+});
+$('alert').lastElementChild.onclick = () => warn();
+$('library').onclick = () => songs();
+$('import').onclick = $('another').onclick = () => modal('openDlg');
+$('choose').onclick = () => $('file').click();
+$('file').onchange = () => loadFile($('file').files[0]);
+$('paste').onclick = () => {
+  try {
+    const song = textTab($('tab').value, $('pasteTitle').value || 'Pasted tab', +$('pasteTempo').value);
+    library.unshift(song);
+    $('openDlg').close();
+    choose(song);
+  } catch (e) {
+    warn(e.message);
+  }
+};
+window.ondragover = (e) => {
+  e.preventDefault();
+  $('drop').hidden = false;
+};
+window.ondragleave = (e) => {
+  if (!e.relatedTarget) $('drop').hidden = true;
+};
+window.ondrop = (e) => {
+  e.preventDefault();
+  $('drop').hidden = true;
+  loadFile(e.dataTransfer.files[0]);
+};
+$('play').onclick = () => (run ? pause() : play());
+$('restart').onclick = () => seek(startTime(), !!run, true);
+$('again').onclick = () => {
+  $('resultsDlg').close();
+  seek(startTime(), true, true);
+};
+$('next').onclick = () => step(1);
+$('prev').onclick = () => step(-1);
+$('skip').onclick = () => advance(false);
+$('seek').oninput = () => {
+  if (!drag) {
+    drag = run ? 'resume' : 'pause';
+    pause();
+    clearScore();
+  }
+  state.pos = clamp(+$('seek').value, startTime(), endTime());
+  render();
+};
+$('seek').onchange = () => {
+  const resume = drag === 'resume';
+  drag = false;
+  render();
+  if (resume) play(false);
+};
+$('chart').onclick = (e) => {
+  const t = positionAt(e.clientX - $('chart').getBoundingClientRect().left);
+  if (state.song.file) {
+    seek(t);
+    return;
+  }
+  const ev = state.song.events;
+  const i = lowerBound(ev, t);
+  const event = i === 0 || (i < ev.length && ev[i].t - t < t - ev[i - 1].t) ? ev[i] : ev[i - 1];
+  if (event.t >= startTime() && event.t < endTime()) jump(event);
+};
+$('mic').onclick = async () => {
+  if (audio.mic) stopMic();
+  else {
+    pause();
+    if (await startMic()) {
+      pause();
+      feedback('Mic ready · Use headphones');
+    }
+  }
+  if (!audio.mic) {
+    clearScore();
+    render();
+  }
+};
+$('wait').onclick = async () => {
+  pause();
+  if (!state.wait && !(await startMic())) return;
+  pause();
+  state.wait = !state.wait;
+  syncMic();
+  clearScore();
+  render();
+  if (state.wait) feedback('Press play to start note by note');
+};
+$('tuner').onclick = () => {
+  modal('tuneDlg');
+  tunerOwnsMic = !audio.mic;
+  $('pitch').textContent = '—';
+  $('cents').textContent = 'Play one string';
+  $('needle').style.left = '50%';
+  $('tuning').textContent =
+    'Low to high · ' +
+    (state.song.tuning ?? standard).map((m) => noteName(m + (state.song.capo ?? 0))).join('  ');
+  syncMic();
+};
+$('tuneMic').onclick = startMic;
+$('tuneDlg').onclose = () => {
+  if (tunerOwnsMic) stopMic();
+};
+$('guide').onclick = () => {
+  pressed('guide', (state.guide = !state.guide));
+  if (!state.guide) audio.stop('guide');
+};
+$('click').onclick = () => {
+  pressed('click', (state.click = !state.click));
+  if (!state.click) audio.stop('click');
+};
+$('loop').onclick = openLoop;
+$('clearLoop').onclick = $('unloop').onclick = () => applyLoop(null);
+$('markA').onclick = () => ($('a').value = Math.max(0, state.pos).toFixed(3));
+$('markB').onclick = () => ($('b').value = Math.max(0, state.pos).toFixed(3));
+$('applyLoop').onclick = () => applyLoop({ t: $('a').valueAsNumber, end: $('b').valueAsNumber });
+for (const id of ['guitar', 'sing'])
+  $(id).onclick = () => {
+    pause();
+    clearScore();
+    state.voice = id === 'sing';
+    pressed('sing', state.voice);
+    pressed('guitar', !state.voice);
+    render();
+  };
+for (const [id, delta] of [
+  ['slower', -1],
+  ['faster', 1],
+  ['speed', 0],
+])
+  $(id).onclick = () => {
+    const resume = !!run;
+    pause();
+    state.speed = delta ? clamp(Math.round(state.speed * 20 + delta) / 20, 0.4, 1.5) : 1;
+    seek(state.pos, resume);
+  };
+for (const [id, delta] of [
+  ['zoomIn', 1],
+  ['zoomOut', -1],
+])
+  $(id).onclick = () => {
+    state.zoom = clamp(state.zoom + 0.25 * delta, 0.5, 3);
+    render();
+  };
+$('help').onclick = () => modal('helpDlg');
+$('settings').onclick = () => {
+  $('transposeRow').hidden = !state.voice || !!state.song.file;
+  modal('settingsDlg');
+};
+$('volume').oninput = () => {
+  if (audio.master) audio.master.gain.value = +$('volume').value;
+};
+$('transpose').onchange = () => {
+  state.shift = Math.round(numeric('transpose'));
+  $('transpose').value = state.shift;
+  clearScore();
+  render();
+};
+$('done').onclick = () => $('settingsDlg').close();
+$('recording').onchange = () => {
+  const file = $('recording').files[0];
+  if (!file) return;
+  attach(file);
+};
+function attach(file) {
+  if (recording) {
+    recording.onerror = null;
+    URL.revokeObjectURL(recording.src);
+  }
+  recording = new window.Audio(URL.createObjectURL(file));
+  recording.onerror = () => {
+    pause();
+    removeRecording();
+    warn('This browser could not decode the recording.');
+  };
+  $('removeRecording').hidden = false;
+}
+$('removeRecording').onclick = removeRecording;
+$('full').onclick = async () => {
+  if (document.fullscreenElement) {
+    await document.exitFullscreen();
+    return;
+  }
+  if (document.body.classList.toggle('focus')) {
+    try {
+      await document.documentElement.requestFullscreen?.();
+    } catch {
+      /* focus layout still works */
+    }
+  }
+};
+document.onfullscreenchange = () => document.body.classList.toggle('focus', !!document.fullscreenElement);
+document.onkeydown = (e) => {
+  if (document.querySelector('dialog[open]') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') document.body.classList.remove('focus');
+  const id = { Space: 'play', ArrowLeft: 'prev', ArrowRight: 'next', KeyL: 'loop' }[e.code];
+  if (!id || (e.target.matches('input') && e.code !== 'Space')) return;
+  e.preventDefault();
+  if (!e.repeat || id === 'next' || id === 'prev') $(id).click();
+};
+document.onvisibilitychange = () => {
+  if (document.hidden) {
+    pause();
+    stopMic();
+  }
+};
+window.onpagehide = () => {
+  pause();
+  stopMic();
+};
+new ResizeObserver(() => render()).observe($('chart'));
+choose(library[0]);

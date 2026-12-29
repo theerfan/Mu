@@ -44,4 +44,14 @@ ok('exercise1 palm mute + tie extends duration', () => {
   assert.deepEqual(last.map((e) => e.tech), [['palm_mute'], ['palm_mute'], []]);
   assert.equal(last[2].t, 8.333); assert.equal(last[2].dur, 1);  // quarter tied to quarter at 120 bpm
 });
+ok('simultaneous voices form one target and retain the longer duration', () => {
+  const score = loadScore(dir + 'exercise1.tex');
+  const bar = score.tracks[0].staves[0].bars[0];
+  const note = { string: 6, fret: 0, realValue: 64 };
+  bar.voices.push({ beats: [{ notes: [note], absolutePlaybackStart: 0, playbackDuration: 1920 }] });
+  const song = scoreToSong(score);
+  assert.equal(song.events.length, tex.events.length);
+  assert.deepEqual(song.events[0].notes.map(n => n.string), [6, 1]);
+  assert.equal(song.events[0].dur, 1.333);
+});
 console.log(`== ${n} passed`);

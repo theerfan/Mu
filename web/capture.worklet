@@ -1,0 +1,17 @@
+class Capture extends AudioWorkletProcessor {
+  block = new Float32Array(512);
+  used = 0;
+  process([channels]) {
+    const signal = channels[0];
+    if (!signal) return true;
+    for (let i = 0; i < signal.length; i++) {
+      this.block[this.used++] = signal[i];
+      if (this.used === this.block.length) {
+        this.port.postMessage({samples:this.block, time:(currentFrame + i + 1 - this.used) / sampleRate});
+        this.used = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('mu-capture', Capture);

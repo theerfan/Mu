@@ -1,0 +1,173 @@
+// Open the actual portable artifact over file://. No live mic or external music.
+import assert from 'node:assert/strict';
+import { chromium, webkit, firefox } from 'playwright';
+import { fileURLToPath } from 'node:url';
+const browserName = process.env.BROWSER || 'chrome';
+const browser = await { webkit, chromium, chrome: chromium, firefox }[browserName].launch(
+  browserName === 'chrome' ? { channel: 'chrome' } : {},
+);
+const page = await browser.newPage({ viewport: { width: 1260, height: 790 } });
+page.setDefaultTimeout(6000);
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('request', (r) => {
+  if (/^https?:/.test(r.url())) errors.push('Unexpected request ' + r.url());
+});
+await page.addInitScript(() => {
+  // Inject a synthetic E2 through a real MediaStream and AudioWorklet. The input is opt-in.
+  window.requests = 0;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    value: {
+      async getUserMedia() {
+        window.requests++;
+        if (window.deny) throw new DOMException('Denied', 'NotAllowedError');
+        const context = (window.signal = new AudioContext({ sampleRate: 48000 }));
+        await context.resume();
+        const destination = context.createMediaStreamDestination();
+        const osc = context.createOscillator();
+        osc.frequency.value = 82.407;
+        osc.connect(destination);
+        osc.start();
+        return destination.stream;
+      },
+    },
+  });
+});
+const click = (id) => page.locator('#' + id).click();
+const text = (id) => page.locator('#' + id).textContent();
+const wait = (id, expected) =>
+  page.waitForFunction(
+    ([id, expected]) => document.getElementById(id).textContent.includes(expected),
+    [id, expected],
+  );
+const fill = (id, v) => page.locator('#' + id).fill(String(v));
+const close = () => page.keyboard.press('Escape');
+const file = async (name) => {
+  await click('import');
+  await page
+    .locator('#file')
+    .setInputFiles(fileURLToPath(new URL('../../importer/samples/' + name, import.meta.url)));
+  await page.waitForSelector('#openDlg', { state: 'hidden' });
+};
+try {
+  await page.goto(new URL('../../dist/Mu.html', import.meta.url).href);
+  await wait('title', 'Exercise 1');
+  await click('settings');
+  await page.locator('#count').selectOption('0');
+  await click('done');
+  await click('click');
+  await click('play');
+  await page.waitForFunction(() => +document.querySelector('#seek').value > 0.24);
+  await click('slower');
+  await wait('speed', '95%');
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('#play').getAttribute('aria-label'), 'Play');
+  await click('speed');
+  await page.locator('#sections button').nth(1).click();
+  await wait('bpm', '120 BPM');
+  await click('next');
+  assert.equal(await page.locator('#seek').inputValue(), '6.333');
+  await click('loop');
+  await fill('a', 5.333);
+  await fill('b', 5.85);
+  await click('applyLoop');
+  await click('play');
+  await page.waitForTimeout(1250);
+  assert.equal(await page.locator('#play').getAttribute('aria-label'), 'Pause');
+  assert.ok(+(await page.locator('#seek').inputValue()) <= 5.85);
+  await click('play');
+  await click('clearLoop');
+  assert.equal(await page.evaluate(() => window.requests), 0);
+  console.log('PASS playback, speed, section, steps and loop without mic');
+  await file('exercise2.gp5');
+  await wait('title', 'Exercise 2');
+  await file('exercise1.tex');
+  await wait('title', 'Exercise 1');
+  await file('exercise2.musicxml');
+  await wait('title', 'Exercise 2');
+  await file('chord_etude.json');
+  await wait('title', 'Chord Etude');
+  await click('import');
+  await fill('tab', 'no tab');
+  await click('paste');
+  assert.match(await page.locator('#openDlg .error').textContent(), /No notes/);
+  await fill('tab', 'e|--------|\nB|--------|\nG|--------|\nD|--------|\nA|--------|\nE|0-------|');
+  await fill('pasteTitle', 'Single note');
+  await fill('pasteTempo', 240);
+  await click('paste');
+  await wait('title', 'Single note');
+  await page.setViewportSize({ width: 375, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await click('sing');
+  await click('play');
+  await page.waitForSelector('#resultsDlg');
+  await close();
+  await click('guitar');
+  console.log('PASS local formats, bad input, mobile and singing playback');
+  await page.evaluate(() => (window.deny = true));
+  await click('mic');
+  await wait('alert', 'blocked');
+  await page.evaluate(() => (window.deny = false));
+  await click('tuner');
+  await click('tuneMic');
+  await wait('pitch', 'E2');
+  await close();
+  await wait('mic', 'Mic off');
+  await click('wait');
+  await wait('mic', 'Mic on');
+  await click('play');
+  await wait('stats', '1 of 1');
+  await close();
+  await click('sing');
+  await click('play');
+  await page.waitForSelector('#resultsDlg');
+  assert.match(await text('stats'), /1 of 1/);
+  await close();
+  await click('wait');
+  await click('play');
+  await page.waitForSelector('#resultsDlg');
+  assert.match(await text('stats'), /1 of 1/);
+  await close();
+  await click('guitar');
+  await click('play');
+  await page.waitForSelector('#resultsDlg');
+  assert.match(await text('stats'), /0 of 1/); // sustained tone without a new attack
+  await close();
+  await click('mic');
+  await wait('mic', 'Mic off');
+  console.log('PASS denied mic, live tuner, Wait, vocal tracking and onset scoring');
+  await page.setViewportSize({ width: 1120, height: 740 });
+  const wav = fileURLToPath(new URL('../../dsp/test/wavs/sequence_E2_A2_G3_E4.wav', import.meta.url));
+  await click('import');
+  await page.locator('#file').setInputFiles(wav);
+  await wait('title', 'sequence');
+  await click('tuner');
+  await wait('tuning', 'E2');
+  await close();
+  await click('slower');
+  await click('loop');
+  await fill('a', 0.3);
+  await fill('b', 0.95);
+  await click('applyLoop');
+  await click('play');
+  await page.waitForFunction(() => +document.querySelector('#seek').value > 0.51);
+  await page.waitForTimeout(900);
+  assert.equal(await page.locator('#play').getAttribute('aria-label'), 'Pause');
+  assert.ok(+(await page.locator('#seek').inputValue()) <= 0.96);
+  await click('play');
+  await click('library');
+  await page.locator('#songsDlg .list button').nth(1).click();
+  await click('settings');
+  await page.locator('#recording').setInputFiles(wav);
+  await click('done');
+  await click('play');
+  await page.waitForSelector('#resultsDlg');
+  console.log('PASS audio-only looping and attached backing');
+  assert.deepEqual(errors, []);
+  console.log('PASS', browserName, 'offline');
+} catch (e) {
+  console.error(errors, (await page.locator('body').innerText()).slice(0, 900));
+  throw e;
+} finally {
+  await browser.close();
+}
