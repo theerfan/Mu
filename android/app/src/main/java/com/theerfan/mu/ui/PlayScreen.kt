@@ -82,7 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.theerfan.mu.audio.AudioDecoder
-import com.theerfan.mu.audio.AudioRoute
 import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.BackingBuilder
 import com.theerfan.mu.audio.BackingPrefs
@@ -158,7 +157,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var runId by remember { mutableIntStateOf(0) }
     val store = remember { CalibrationStore(context) }
     val progress = remember { ProgressStore(context) }
-    val route = remember(runId, ready) { AudioRoute.current(context) }
+    val route = remember(runId, ready) { AudioSession.route }
     val calibrated = store.tap(route) != null || store.loopback(route) != null
 
     // backing: band (synth or a recording), guide (your part), chosen per song
@@ -275,7 +274,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     0.04,
                 )
             }
-            NativeAudio.setUserOffsetMs(store.effective(AudioRoute.current(context)))
+            NativeAudio.setUserOffsetMs(store.effective(AudioSession.route))
             NativeAudio.setBackingGains(bandGain(), guideGain())
             pauseRequested = false; seekTo = null; restartAt = null; pendingSpeed = null
             waitingIndex = null; waitHint = null; skipRequested = false
@@ -348,8 +347,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
     // Pause cleanly when app goes to background (`ready` drops to false) so audio lifecycle stays consistent.
     LaunchedEffect(ready) {
+        if (!ready) { playJob?.cancel(); preparing = null }
         if (!ready && phase == Phase.PLAYING) {
-            playJob?.cancel()
             val sp = speed.toDouble()
             pos = (maxOf(songTime, runStart) * sp).coerceIn(0.0, song.endTime)
             waitingIndex = null; waitHint = null
@@ -360,8 +359,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
     }
 
-    LaunchedEffect(runId) {
-        if (phase != Phase.PLAYING) return@LaunchedEffect
+    LaunchedEffect(runId, ready) {
+        if (!ready || phase != Phase.PLAYING) return@LaunchedEffect
         val buf = FloatArray(64 * Judgement.FLOATS)
         val waitBuf = FloatArray(7)
         val sp = speed.toDouble(); val tt = times; val base0 = segBase; val endIdx = segEnd
@@ -393,7 +392,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
 
         var sentGuide = -1f
-        var frameTick = 0
         var nextWaitIdx = base0
         var outcome: String
         var waitResumeNextIdx: Int? = null
@@ -401,11 +399,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
         while (true) {
             withFrameNanos { }
-            // Check for audio disconnect (e.g. headphones plugged/unplugged) every ~0.5s
-            if (++frameTick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                showToast("Audio output changed (${AudioRoute.current(context).label})", MuColors.cyan)
-                restartAt = maxOf(songTime, runStart) * sp
-            }
             songTime = NativeAudio.songTime()
             val n = NativeAudio.poll(buf)
             if (n > 0) apply(Judgement.unpack(buf, n))
@@ -444,9 +437,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     var waitDoneOutcome: String? = null
                     while (true) {
                         withFrameNanos { }
-                        if (++frameTick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                            NativeAudio.startWait(targetMidis, false)
-                        }
                         if (pauseRequested) { waitDoneOutcome = "pause"; break }
                         if (restartAt != null) { waitDoneOutcome = "tempo"; break }
                         if (skipRequested) {
@@ -570,7 +560,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 waitMode = waitMode, onWaitMode = { waitMode = it },
                 autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
                 ready = ready, error = error,
-                speakerTip = clickThrough && route == AudioRoute.SPEAKER && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
+                speakerTip = clickThrough && route.speaker && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
                 calibrated = calibrated, routeLabel = route.label,
                 onBack = onBack, onCalibrate = onCalibrate,
                 onStart = {
@@ -582,7 +572,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     BackingCard(bandMode, { bandMode = it; bprefs.set(songId, band = it) }, guideMode, { guideMode = it; bprefs.set(songId, guide = it) },
                         bandVol, { bandVol = it; bprefs.set(songId, volume = it) }, recName, { picker.launch(arrayOf("audio/*")) },
                         recStart, { recStart = it; bprefs.set(songId, recStart = it) }, hasParts = base.backing?.parts?.isNotEmpty() == true,
-                        speaker = route == AudioRoute.SPEAKER, error = backingError)
+                        speaker = route.speaker, error = backingError)
                 },
                 overview = { SongMinimap(song, times, -1.0, song.endTime / speed, emptyMap(), it) },
             ) { mod ->
@@ -594,7 +584,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
         Phase.PLAYING, Phase.PAUSED -> {
             KeepScreenOn()
-            LockLandscape()
             val paused = phase == Phase.PAUSED
             val shown = if (paused) pos / speed else songTime
             // Deduplicated live HUD score & mistakes so looping never inflates numbers
@@ -644,7 +633,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         loop = loop, onLoop = { l -> loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
                         onResume = { playFrom(pos) },
                         onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
-                        onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing,
+                        onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing, audioError = error,
                     )
                 },
             ) {
@@ -785,7 +774,7 @@ private fun Setup(
         if (speakerTip) Banner("The mic also hears speaker clicks. Headphones give cleaner scoring.", MuColors.cyan)
         if (!calibrated) Banner("Not calibrated for $routeLabel: timing may be off by tens of ms.", MuColors.ok, action = "Calibrate", onAction = onCalibrate)
         if (error != null) Banner(error, MuColors.wrong)
-        ChunkyButton(preparing ?: if (ready) "Start" else "Starting audio…", onStart, Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow,
+        ChunkyButton(preparing ?: if (ready) "Start" else if (error != null) "Check audio" else "Starting audio…", onStart, Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow,
             enabled = ready && preparing == null, height = 66.dp)
     }
 }

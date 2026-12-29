@@ -5,7 +5,11 @@ object NativeAudio {
     init { System.loadLibrary("mu_native") }
 
     /** Opens the Oboe full-duplex pair; returns the sample rate, or a negative oboe::Result. */
-    external fun open(unprocessed: Boolean): Int
+    external fun open(unprocessed: Boolean, inputId: Int, outputId: Int, inputChannels: Int): Int
+    external fun openSpark(fileDescriptor: Int, maxInputPacket: Int): Int
+    external fun setCapture(channel: Int, gain: Float)
+    /** Input and output IDs, channel count, active channel, boosted peak, frames received, raw channel peaks. */
+    external fun captureInfo(out: FloatArray): Boolean
     external fun start(): Boolean
     external fun stop()
     external fun close()

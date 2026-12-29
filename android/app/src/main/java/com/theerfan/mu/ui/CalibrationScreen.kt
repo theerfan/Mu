@@ -45,7 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.theerfan.mu.audio.AudioRoute
 import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.audio.NativeAudio
@@ -67,7 +66,7 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val (ready, error) = rememberAudio(true)
             val scope = rememberCoroutineScope()
-            var route by remember { mutableStateOf(AudioRoute.current(context)) }
+            val route = if (ready) AudioSession.route else com.theerfan.mu.audio.AudioRoute(null, null)
             var running by remember { mutableStateOf<CalMode?>(null) }
             var message by remember { mutableStateOf("") }
             var success by remember { mutableStateOf<Boolean?>(null) }
@@ -77,14 +76,13 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             var details by remember { mutableStateOf(false) }
             LaunchedEffect(ready) {
                 while (ready && isActive) {
-                    AudioSession.reconnectIfNeeded(context)
                     status = AudioSession.status()
-                    route = AudioRoute.current(context)
                     delay(500)
                 }
             }
 
             fun run(mode: CalMode) = scope.launch {
+                val generation = AudioSession.generation
                 running = mode; success = null
                 try {
                     val beat = if (mode == CalMode.LOOPBACK) 0.5 else 60.0 / 90.0
@@ -97,6 +95,10 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                     NativeAudio.startClicks(times, accents, 0.6 + countIn * beat, if (mode == CalMode.LOOPBACK) 0.9f else 0.5f, true)
                     val end = refs.last() + 0.8
                     while (isActive) {
+                        if (generation != AudioSession.generation) {
+                            message = "Audio changed. Run calibration again."
+                            return@launch
+                        }
                         val t = NativeAudio.songTime()
                         if (t > end) break
                         val ph = (((t % beat) + beat) % beat) / beat
@@ -118,7 +120,7 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                         if (mode == CalMode.LOOPBACK) "Turn the volume up and use the speaker." else "Strum a bit harder, right on the click.")
                     version++
                 } finally {
-                    NativeAudio.stopAll()
+                    if (generation == AudioSession.generation) NativeAudio.stopAll()
                     beatPulse = 0f
                     running = null
                 }
@@ -128,7 +130,7 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             // Current route summary
             val lb = remember(version, route) { store.loopback(route) }; val tap = remember(version, route) { store.tap(route) }
             MuCard(Modifier.fillMaxWidth(), brush = Brush.linearGradient(listOf(Color(0xFF1F2124), Color(0xFF111214)))) {
-                Text("OUTPUT", style = OverlineStyle.copy(color = MuColors.textDim))
+                Text("INPUT → OUTPUT", style = OverlineStyle.copy(color = MuColors.textDim))
                 Text(route.label, style = MaterialTheme.typography.headlineSmall, color = MuColors.text)
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -137,7 +139,7 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatTile("Loopback", lb?.let { "%+.1f ms".format(it) } ?: "—", Modifier.weight(1f))
+                    if (route.loopback) StatTile("Loopback", lb?.let { "%+.1f ms".format(it) } ?: "—", Modifier.weight(1f))
                     StatTile("Tap-along", tap?.let { "%+.1f ms".format(it) } ?: "—", Modifier.weight(1f))
                 }
                 if (lb != null || tap != null) Row(Modifier.padding(top = 10.dp).clip(CircleShape)
@@ -145,10 +147,10 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                     .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Refresh, null, tint = MuColors.textDim, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("RESET THIS OUTPUT", color = MuColors.textDim, fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 1.sp)
+                    Text("RESET THIS ROUTE", color = MuColors.textDim, fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 1.sp)
                 }
             }
-            if (route == AudioRoute.BLUETOOTH) Banner("Bluetooth adds 150–300 ms that varies: use tap-along, or better, wired headphones.", MuColors.ok)
+            if (route.bluetooth) Banner("Bluetooth adds 150–300 ms that varies: use tap-along, or better, wired headphones.", MuColors.ok)
 
             // Live run indicator
             AnimatedVisibility(running != null || message.isNotEmpty()) {
@@ -165,13 +167,13 @@ fun CalibrationScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                 }
             }
 
-            StepCard(1, "Automatic", "Loopback", MuColors.accent,
+            if (route.loopback) StepCard(1, "Automatic", "Loopback", MuColors.accent,
                 "Phone speaker on, volume ~70 %, quiet room. Plays 12 clicks and listens to them with the mic. Measures what the audio timestamps miss.") {
                 ChunkyButton("Run loopback", { run(CalMode.LOOPBACK) }, Modifier.fillMaxWidth(), color = MuColors.accent, lip = MuColors.accentLip,
                     textColor = Color.White, enabled = ready && running == null, height = 54.dp)
             }
-            StepCard(2, "Manual", "Tap-along", MuColors.primary,
-                "Mute the strings with your fretting hand and strum on each click: 4 count-in clicks, then 16. Includes your own feel and the detector's bias; this is the one used for scoring when present. Headphones recommended (the speaker click itself can be heard by the mic).") {
+            StepCard(if (route.loopback) 2 else 1, "Manual", "Tap-along", MuColors.primary,
+                "Check your input level in Audio first. Listen on headphones. After 4 count-in clicks, mute the strings with your fretting hand and strum on each of the next 16 clicks.") {
                 ChunkyButton("Run tap-along", { run(CalMode.TAP) }, Modifier.fillMaxWidth(), enabled = ready && running == null, height = 54.dp)
             }
 

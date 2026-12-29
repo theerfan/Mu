@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
 import com.theerfan.mu.sing.VocalFrame
@@ -76,11 +75,7 @@ fun VocalRangeScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit
             val buf = FloatArray(32 * VocalFrame.FLOATS)
             var stableMidi = -1
             var stableCount = 0
-            var tick = 0
             while (true) {
-                if (++tick % 25 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                    NativeAudio.startVocal(DoubleArray(0), BooleanArray(0), 0.0, 0f, 0.0, withBacking = false)
-                }
                 val n = NativeAudio.pollVocal(buf)
                 if (n > 0) {
                     val frames = VocalFrame.unpack(buf, n)

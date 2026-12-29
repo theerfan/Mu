@@ -1,7 +1,5 @@
 package com.theerfan.mu.ui
 
-import android.app.Activity
-import android.content.pm.ActivityInfo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,7 +28,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +48,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,17 +56,6 @@ import com.theerfan.mu.play.Judgement
 import com.theerfan.mu.song.Song
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-/** Holds the screen in landscape while shown (the highway wants the width); restores the previous orientation. */
-@Composable
-fun LockLandscape() {
-    val activity = LocalContext.current as? Activity ?: return
-    DisposableEffect(activity) {
-        val before = activity.requestedOrientation
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { activity.requestedOrientation = before }
-    }
-}
 
 @Composable
 fun PauseGlyph(modifier: Modifier, color: Color) = Canvas(modifier) {
@@ -197,7 +182,7 @@ fun PausePanel(
     waitMode: Boolean, onWaitMode: (Boolean) -> Unit,
     autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
-    onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?,
+    onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?, audioError: String?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -205,6 +190,7 @@ fun PausePanel(
             .border(1.dp, MuColors.stroke, RoundedCornerShape(26.dp)).verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (audioError != null) Banner(audioError, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1,24 +1,19 @@
 package com.theerfan.mu.audio
 
 import android.content.Context
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 
-/** Output route key used to store latency calibration per route (ARCHITECTURE.md §4). */
-enum class AudioRoute(val label: String) {
-    SPEAKER("Phone speaker"), WIRED("Wired headphones"), USB("USB audio"), BLUETOOTH("Bluetooth");
+/** Unspecified ports use the Android media defaults. Bind calibration to both ends. */
+data class AudioRoute(val input: Port?, val output: Port?) {
+    val speaker get() = output?.kind == PortKind.BUILTIN
+    val bluetooth get() = output?.kind == PortKind.BLUETOOTH
+    val loopback get() = speaker && input?.kind == PortKind.BUILTIN
+    val label get() = "${input?.label ?: "System input"} → ${output?.label ?: "System output"}"
+    val name get() = if (loopback) "SPEAKER" else "${input?.key}→${output?.key}"
 
-    companion object {
-        fun current(context: Context): AudioRoute {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val types = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
-            return when {
-                types.any { it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it == 26 /* BLE_HEADSET */ || it == 27 /* BLE_SPEAKER */ } -> BLUETOOTH
-                types.any { it == AudioDeviceInfo.TYPE_USB_HEADSET || it == AudioDeviceInfo.TYPE_USB_DEVICE } -> USB
-                types.any { it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> WIRED
-                else -> SPEAKER
-            }
-        }
+    fun verify(inputId: Int, outputId: Int): String? = when {
+        input != null && input.id != inputId -> "Android did not confirm ${input.label} as input. Check the USB connection or choose another input."
+        output != null && output.id != outputId -> "Android did not confirm ${output.label} as output. Playback stopped. Check the media output in Android."
+        else -> null
     }
 }
 

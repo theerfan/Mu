@@ -3,6 +3,12 @@ package com.theerfan.mu
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
+import androidx.compose.runtime.CompositionLocalProvider
+import com.theerfan.mu.audio.AudioDevices
+import com.theerfan.mu.ui.AudioDevicesScreen
+import com.theerfan.mu.ui.LocalAudioDevices
+import com.theerfan.mu.ui.LocalOpenAudio
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +52,17 @@ import com.theerfan.mu.ui.TunerScreen
 import com.theerfan.mu.ui.VocalRangeScreen
 
 class MainActivity : ComponentActivity() {
+    private val devices by lazy { AudioDevices(this) }
+
+    fun setLandscape(locked: Boolean) {
+        getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean("landscape", locked).apply()
+        requestedOrientation = if (locked) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                               else ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+    }
+
+    override fun onStart() { super.onStart(); devices.start() }
+    override fun onStop() { devices.stop(); super.onStop() }
+
     private lateinit var repo: SongRepository
     /** Bumped when the song list changes (e.g. a shared file was imported). */
     private val libraryVersion = mutableIntStateOf(0)
@@ -63,6 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.Transparent.toArgb()), SystemBarStyle.dark(Color.Transparent.toArgb()))
         super.onCreate(savedInstanceState)
+        setLandscape(getSharedPreferences("display", MODE_PRIVATE).getBoolean("landscape", false))
         hideSystemBars()
         repo = SongRepository(applicationContext)
         micGranted.value = hasMic()
@@ -71,54 +89,64 @@ class MainActivity : ComponentActivity() {
         setContent {
             MuTheme {
                 val nav = rememberNavController()
-                NavHost(
-                    nav, startDestination = "home",
-                    enterTransition = { slideIntoContainer(SlideDirection.Start, tween(280)) + fadeIn(tween(280)) },
-                    exitTransition = { fadeOut(tween(200)) },
-                    popEnterTransition = { fadeIn(tween(200)) },
-                    popExitTransition = { slideOutOfContainer(SlideDirection.End, tween(260)) + fadeOut(tween(260)) },
+                CompositionLocalProvider(
+                    LocalAudioDevices provides devices,
+                    LocalOpenAudio provides { nav.navigate("audio") { launchSingleTop = true } },
                 ) {
-                    composable("home") {
-                        HomeScreen(
-                            repo = repo,
-                            version = libraryVersion.intValue,
-                            instrument = selectedInstrument.value,
-                            onInstrument = { selectedInstrument.value = it },
-                            onChanged = { libraryVersion.intValue++ },
-                            onPlay = { id -> nav.navigate("play/" + Uri.encode(id)) },
-                            onTuner = { nav.navigate("tuner") },
-                            onCalibrate = { nav.navigate("calibrate") },
-                            onSearch = { nav.navigate("search") },
-                            onSing = { id -> nav.navigate("sing/" + Uri.encode(id)) },
-                            onVocalRange = { nav.navigate("vocal-range") },
-                            onPitchMirror = { nav.navigate("pitch-mirror") },
-                            onSearchVocal = { nav.navigate("search-vocal") },
-                        )
-                    }
-                    composable("search") {
-                        SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
-                            onOpen = { id -> nav.navigate("play/" + Uri.encode(id)) { popUpTo("home") } })
-                    }
-                    composable("search-vocal") {
-                        SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
-                            onOpen = { id -> nav.navigate("sing/" + Uri.encode("vocal:$id")) { popUpTo("home") } },
-                            vocalMode = true)
-                    }
-                    composable("tuner") { TunerScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
-                    composable("calibrate") { CalibrationScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
-                    composable("vocal-range") { VocalRangeScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
-                    composable("pitch-mirror") { PitchMirrorScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
-                    composable("sing/{id}") { entry ->
-                        val id = Uri.decode(entry.arguments?.getString("id") ?: "")
-                        SingScreen(
-                            repo = repo, exerciseId = id, hasMic = micGranted.value, requestMic = ::requestMic,
-                            onBack = { nav.popBackStack() }, onRangeFinder = { nav.navigate("vocal-range") },
-                        )
-                    }
-                    composable("play/{id}") { entry ->
-                        val id = Uri.decode(entry.arguments?.getString("id") ?: "")
-                        PlayScreen(repo = repo, songId = id, hasMic = micGranted.value, requestMic = ::requestMic,
-                            onBack = { nav.popBackStack() }, onCalibrate = { nav.navigate("calibrate") })
+                    NavHost(
+                        nav, startDestination = "home",
+                        enterTransition = { slideIntoContainer(SlideDirection.Start, tween(280)) + fadeIn(tween(280)) },
+                        exitTransition = { fadeOut(tween(200)) },
+                        popEnterTransition = { fadeIn(tween(200)) },
+                        popExitTransition = { slideOutOfContainer(SlideDirection.End, tween(260)) + fadeOut(tween(260)) },
+                    ) {
+                        composable("audio") {
+                            AudioDevicesScreen(micGranted.value, ::requestMic, onBack = { nav.popBackStack() },
+                                landscape = requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                                onLandscape = ::setLandscape)
+                        }
+                        composable("home") {
+                            HomeScreen(
+                                repo = repo,
+                                version = libraryVersion.intValue,
+                                instrument = selectedInstrument.value,
+                                onInstrument = { selectedInstrument.value = it },
+                                onChanged = { libraryVersion.intValue++ },
+                                onPlay = { id -> nav.navigate("play/" + Uri.encode(id)) },
+                                onTuner = { nav.navigate("tuner") },
+                                onCalibrate = { nav.navigate("calibrate") },
+                                onSearch = { nav.navigate("search") },
+                                onSing = { id -> nav.navigate("sing/" + Uri.encode(id)) },
+                                onVocalRange = { nav.navigate("vocal-range") },
+                                onPitchMirror = { nav.navigate("pitch-mirror") },
+                                onSearchVocal = { nav.navigate("search-vocal") },
+                            )
+                        }
+                        composable("search") {
+                            SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
+                                onOpen = { id -> nav.navigate("play/" + Uri.encode(id)) { popUpTo("home") } })
+                        }
+                        composable("search-vocal") {
+                            SearchScreen(repo, onBack = { nav.popBackStack() }, onChanged = { libraryVersion.intValue++ },
+                                onOpen = { id -> nav.navigate("sing/" + Uri.encode("vocal:$id")) { popUpTo("home") } },
+                                vocalMode = true)
+                        }
+                        composable("tuner") { TunerScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                        composable("calibrate") { CalibrationScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                        composable("vocal-range") { VocalRangeScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                        composable("pitch-mirror") { PitchMirrorScreen(hasMic = micGranted.value, requestMic = ::requestMic, onBack = { nav.popBackStack() }) }
+                        composable("sing/{id}") { entry ->
+                            val id = Uri.decode(entry.arguments?.getString("id") ?: "")
+                            SingScreen(
+                                repo = repo, exerciseId = id, hasMic = micGranted.value, requestMic = ::requestMic,
+                                onBack = { nav.popBackStack() }, onRangeFinder = { nav.navigate("vocal-range") },
+                            )
+                        }
+                        composable("play/{id}") { entry ->
+                            val id = Uri.decode(entry.arguments?.getString("id") ?: "")
+                            PlayScreen(repo = repo, songId = id, hasMic = micGranted.value, requestMic = ::requestMic,
+                                onBack = { nav.popBackStack() }, onCalibrate = { nav.navigate("calibrate") })
+                        }
                     }
                 }
             }

@@ -21,12 +21,24 @@ old one (an APK from before this change needs one uninstall).
 * On first launch, grant microphone access.
 
 ## First run
-1. **Calibrate** (home screen tile) once per output: phone speaker, wired, USB, Bluetooth are stored separately.
-   * *Loopback* (automatic): speaker on, quiet room; 12 clicks are played and detected through the mic.
-   * *Tap-along* (manual): mute the strings and strum on each click (4 count-in + 16). Includes your feel and the
-     detector's bias, so it's what scoring uses when present. Headphones recommended.
-2. **Tuner**: play one string at a time; green = within ±5 cents.
-3. Pick a song, set the tempo (40–150 %), toggle the metronome, **Start**.
+
+1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** requires both USB ports and stops playback if either is missing. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
+2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Mu never plays the captured guitar back through the output.
+3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents.
+4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
+5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
+
+The whole app follows rotation. Switch on **Audio → Keep landscape** to stay sideways across screens, either side up.
+
+## Spark GO USB on Android (experimental)
+
+Positive Grid [supports computer USB audio and excludes Android](https://help.positivegrid.com/hc/en-us/articles/29251470632973-USB-Recording). Mu includes an experimental alternative for phones with USB host support. The app needs the Spark GO USB device to appear on the Android USB bus. The separate MIDI device cannot carry guitar audio.
+
+1. Disconnect Spark GO Audio from Bluetooth, power on the GO, connect it to the phone with a data cable and plug headphones into the amp.
+2. Open **Audio**. If Android already offers Spark GO USB input and output, try selecting both. Otherwise, when **Use Spark GO directly** appears, tap it and allow USB access. Use **Return to Android audio** to release it.
+3. Look for a clear change on the input meter while picking an open string. Test the output, then tune and run tap-along calibration. If the amp goes away, reconnect and grant permission as needed. Direct mode does not use the phone speaker.
+
+This is an app-only USB streaming implementation. It checks the configuration for the observed 10d6:0211 audio device and uses its UAC1 stereo playback and mono capture endpoints at 44.1 kHz. It does not install anything into Android or change firmware. It may fail if the phone cannot enumerate the GO, the USB interfaces cannot be claimed, or a firmware version exposes a different format. Descriptor and synthetic PCM tests run on the host. Live duplex streaming still needs validation on physical Android hardware.
 
 ## Songs
 **Online search** (home screen → *Search songs and tabs online*): searches Songsterr (band songs; pick your guitar
@@ -60,7 +72,7 @@ On the phone either tap **Import a song** (file picker, end of the song list), o
 Drive, a chat app) and pick Mu. Imported songs live in app storage; delete them with the bin icon.
 
 ## Play screen
-Play runs full screen in landscape. Tap the highway (or press Back) to **pause**: resume, change the tempo, loop a
+Play runs full screen and works best in landscape. Tap the highway (or press Back) to **pause**: resume, change the tempo, loop a
 section ("4 bars from here" or any named section), restart, or see the results so far. While paused, tap the minimap or
 drag its dot to move anywhere in the song; with a loop set, drag its blue handles to resize it. The **−/+ tempo**
 control in the top bar works while playing: the run picks up from the same spot at the new tempo after a short
@@ -85,8 +97,8 @@ UI (Compose, every frame): song time from the output timestamp, polls judgements
 ```
 * Audio callback: no allocation, locks, logging or JNI; only ring writes, atomics and click synthesis.
   All analyzers preallocate; `core/test/test_core.cpp` checks `PlayAnalyzer::process` makes 0 allocations.
-* Input: `UNPROCESSED` preset if the device reports support, else `VOICE_RECOGNITION`; any AGC / noise suppressor /
-  echo canceller on the input session is disabled. Output: low-latency, exclusive, mono, float.
+* Standard audio uses Oboe, tries unprocessed capture and requests low latency. Explicit device selections use shared streams. Mu checks device IDs and attempts to turn off automatic gain, noise suppression and echo cancellation. Stereo outputs carry the practice mix on both sides.
+* Direct Spark GO mode uses the same mixer and analyzers with Android's USB file descriptor and a native isochronous transfer thread. Ten 1 ms USB packets per block carry 441 playback frames. Input packet lengths are checked and aligned to the playback clock.
 * Scoring (`core/src/practice.cpp`): onset → nearest unmatched expected event within ±130 ms. Single notes: YIN
   (median of 3 frames, 40 ms after the attack): exact = hit, ±12/24 = octave (half points), else wrong. Chords:
   `gdsp::ChordVerifier` strict mode on 60 ms–0.8 s after the onset with the pre-onset spectrum subtracted; its

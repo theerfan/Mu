@@ -73,7 +73,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.theerfan.mu.audio.AudioRoute
 import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.audio.NativeAudio
@@ -201,7 +200,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             val clickTimes = DoubleArray(countInBeats) { t0 - (countInBeats - it) * beatSec }
             val accents = BooleanArray(countInBeats) { it == 0 }
             val leadIn = if (countInBeats > 0) countInBeats * beatSec + 0.35 else 0.05
-            NativeAudio.setUserOffsetMs(calStore.effective(AudioRoute.current(context)))
+            NativeAudio.setUserOffsetMs(calStore.effective(AudioSession.route))
             NativeAudio.setBackingGains(0.65f, guideVol)
             pauseRequested = false
             waitingIndex = null
@@ -236,8 +235,8 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
     }
 
     LaunchedEffect(ready) {
+        if (!ready) { playJob?.cancel(); preparing = null }
         if (!ready && phase == SingPhase.SINGING) {
-            playJob?.cancel()
             pos = (maxOf(songTime, runStart) * speed).coerceIn(0.0, exercise.endTime)
             waitingIndex = null
             NativeAudio.stopAll()
@@ -247,12 +246,11 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         }
     }
 
-    LaunchedEffect(runId) {
-        if (phase != SingPhase.SINGING) return@LaunchedEffect
+    LaunchedEffect(runId, ready) {
+        if (!ready || phase != SingPhase.SINGING) return@LaunchedEffect
         val sp = speed.toDouble()
         val end = exercise.endTime / sp + 0.8
         val pollBuf = FloatArray(64 * VocalFrame.FLOATS)
-        var frameTick = 0
         var nextWaitIdx = resumeWaitIndex ?: exercise.notes.indexOfFirst { !it.listenOnly && it.t / sp >= runStart - 0.05 }
         resumeWaitIndex = null
         if (nextWaitIdx < 0) nextWaitIdx = exercise.notes.size
@@ -260,11 +258,6 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         var outcome: String
         while (true) {
             withFrameNanos { }
-            if (++frameTick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                pos = (maxOf(songTime, runStart) * sp).coerceIn(0.0, exercise.endTime)
-                outcome = "pause"
-                break
-            }
             songTime = NativeAudio.songTime()
             val n = NativeAudio.pollVocal(pollBuf)
             if (n > 0) {
@@ -388,7 +381,6 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         }
         SingPhase.SINGING, SingPhase.PAUSED -> {
             KeepScreenOn()
-            LockLandscape()
             val paused = phase == SingPhase.PAUSED
             val shown = if (paused) pos / speed else songTime
             val activeNote = exercise.notes.firstOrNull { n ->
@@ -493,9 +485,10 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).padding(16.dp), contentAlignment = Alignment.Center) {
                         Column(
                             Modifier.widthIn(max = 460.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xF512151C))
-                                .border(1.dp, MuColors.stroke, RoundedCornerShape(24.dp)).padding(20.dp),
+                                .border(1.dp, MuColors.stroke, RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()).padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (error != null) Banner(error, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("PAUSED", style = OverlineStyle)
@@ -661,7 +654,7 @@ private fun SingSetup(
 
         if (error != null) Banner(error, MuColors.wrong)
         ChunkyButton(
-            text = preparing ?: if (ready) "Start Singing" else "Starting audio…",
+            text = preparing ?: if (ready) "Start Singing" else if (error != null) "Check audio" else "Starting audio…",
             onClick = onStart,
             modifier = Modifier.fillMaxWidth(),
             color = MuColors.pink,

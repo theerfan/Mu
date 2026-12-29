@@ -7,84 +7,128 @@ import android.media.audiofx.AudioEffect
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
+import android.os.Build
+import kotlin.math.pow
 
-/**
- * Owns the native engine lifecycle. Screens that need audio call acquire()/release(); the streams run while at
- * least one screen holds them. Input preset: UNPROCESSED if the device advertises it, else VOICE_RECOGNITION;
- * any AGC / noise suppressor / echo canceller attached to the input session is disabled.
- */
+/** Owns the engine for the resumed screen. All lifecycle and control calls run on the main thread. */
 object AudioSession {
     private const val TAG = "MuAudio"
-    private var users = 0
+    private var active = false
+    private var sessionId = 0
+    private var spark: SparkGo? = null
     private val effects = mutableListOf<AudioEffect>()
     var sampleRate = 0; private set
     var lastError: String? = null; private set
     var effectsReport = ""; private set
 
-    @Synchronized
-    fun acquire(context: Context): Boolean {
-        if (users > 0) {
-            users++
-            if (isDisconnected()) reconnectLocked(context)
-            return lastError == null
-        }
-        return if (openAndStartLocked(context)) { users = 1; true } else false
-    }
+    var route = AudioRoute(null, null); private set
+    var channels = 1; private set
+    var channel = 0; private set
+    var gainDb = 0; private set
+    var generation = 0; private set
 
-    @Synchronized
-    fun release() {
-        if (users == 0) return
-        if (--users == 0) {
-            NativeAudio.stopAll()
-            NativeAudio.close()
-            releaseEffectsLocked()
-        }
-    }
-
-    /** Reopens Oboe streams if Android disconnected them (e.g. headphones plugged/unplugged). Returns true if reconnected. */
-    @Synchronized
-    fun reconnectIfNeeded(context: Context): Boolean {
-        if (users == 0 || !isDisconnected()) return false
-        Log.i(TAG, "Audio stream disconnected; reopening")
-        return reconnectLocked(context)
-    }
-
-    fun isDisconnected(): Boolean = status()[9] > 0.5
-
-    fun status(): DoubleArray = DoubleArray(14).also { NativeAudio.status(it) }
-
-    private fun reconnectLocked(context: Context): Boolean {
-        NativeAudio.stopAll()
-        NativeAudio.close()
-        releaseEffectsLocked()
-        return openAndStartLocked(context)
-    }
-
-    private fun openAndStartLocked(context: Context): Boolean {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val unprocessed = am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        val sr = NativeAudio.open(unprocessed)
-        if (sr <= 0) { lastError = "Audio open failed ($sr)"; return false }
-        sampleRate = sr
-        disableEffectsLocked()
-        if (!NativeAudio.start()) {
-            NativeAudio.close()
-            releaseEffectsLocked()
-            lastError = "Audio start failed"
+    fun acquire(context: Context, devices: AudioDevices): Boolean {
+        if (active) {
+            lastError = "Audio is already in use. Tap Retry."
             return false
         }
-        NativeAudio.setUserOffsetMs(CalibrationStore(context).effective(AudioRoute.current(context)))
+        val requested: AudioRoute
+        val sr: Int
+        if (devices.direct) {
+            requested = AudioRoute(SparkGo.port, SparkGo.port)
+            val amp = try { devices.connectSpark() } catch (e: Exception) {
+                return fail(e.message ?: "Spark GO could not start. Reconnect and retry.")
+            }
+            spark = amp
+            sr = amp.openEngine()
+            sessionId = 0
+            effectsReport = "Spark GO direct USB"
+        } else {
+            val plan = devices.plan
+            requested = plan.route ?: return fail(plan.error ?: "Device unavailable")
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val raw = requested.input?.usb == true || am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+            sr = NativeAudio.open(raw, requested.input?.id ?: 0, requested.output?.id ?: 0, requested.input?.channels ?: 1)
+        }
+        if (sr <= 0) return fail("Cannot open this input and output together ($sr). Check the USB cable and close other recording apps.")
+        sampleRate = sr
+        if (spark == null) disableEffects()
+        if (!NativeAudio.start()) return fail("Audio did not start. Check microphone access and try again.")
+        val info = FloatArray(14)
+        if (!NativeAudio.captureInfo(info)) return fail("Device disconnected. Reconnect or retry in Audio.")
+        val inputId = info[0].toInt()
+        val outputId = info[1].toInt()
+        route = if (spark != null) requested else {
+            requested.verify(inputId, outputId)?.let { return fail(it) }
+            devices.ports.actual(inputId, outputId)
+        }
+        channels = info[2].toInt()
+        val prefs = context.getSharedPreferences("audio-devices", Context.MODE_PRIVATE)
+        val key = route.input?.key
+        channel = prefs.getInt("channel-$key", 0).takeIf { it in 0..channels } ?: 0
+        gainDb = prefs.getInt("gain-$key", 0).coerceIn(0, 30)
+        applyCapture()
+        NativeAudio.setUserOffsetMs(CalibrationStore(context).effective(route))
         lastError = null
+        active = true
+        generation++
+        Log.i(TAG, "Opened ${route.label} ($inputId → $outputId), $channels input channels at $sr Hz")
         return true
     }
 
-    private fun releaseEffectsLocked() {
+    fun recordingError(context: Context): String? {
+        if (!active || sessionId <= 0) return null
+        val am = context.getSystemService(AudioManager::class.java)
+        val config = runCatching { am.activeRecordingConfigurations }
+            .getOrNull()?.firstOrNull { it.clientAudioSessionId == sessionId } ?: return null
+        if (Build.VERSION.SDK_INT >= 29 && config.isClientSilenced)
+            return "Android muted this input. Check microphone privacy and close other recording apps, then retry in Audio."
+        val port = config.audioDevice
+        if (route.input?.usb == true && port != null && port.id != route.input?.id)
+            return "Android moved recording away from the USB input. Reconnect the device or retry in Audio."
+        return null
+    }
+
+    fun setCapture(context: Context, selected: Int, boost: Int) {
+        if (!active) return
+        channel = selected.coerceIn(0, channels)
+        gainDb = boost.coerceIn(0, 30)
+        applyCapture()
+        val key = route.input?.key
+        context.getSharedPreferences("audio-devices", Context.MODE_PRIVATE).edit()
+            .putInt("channel-$key", channel).putInt("gain-$key", gainDb).apply()
+    }
+
+    private fun applyCapture() = NativeAudio.setCapture(channel, 10.0.pow(gainDb / 20.0).toFloat())
+
+    private fun fail(message: String): Boolean {
+        lastError = message
+        Log.w(TAG, message)
+        closeStreams()
+        return false
+    }
+
+    fun release() {
+        if (!active) return
+        generation++
+        active = false
+        NativeAudio.stopAll()
+        closeStreams()
+    }
+
+    fun status(): DoubleArray = DoubleArray(14).also { NativeAudio.status(it) }
+
+    private fun closeStreams() {
+        NativeAudio.close()
+        spark?.close()
+        spark = null
         effects.forEach { runCatching { it.release() } }
         effects.clear()
     }
 
-    private fun disableEffectsLocked() {
+    private fun disableEffects() {
         val sid = status()[4].toInt()
+        sessionId = sid
         val report = StringBuilder()
         if (sid <= 0) { effectsReport = "no input session"; return }
         fun tryDisable(name: String, available: Boolean, make: () -> AudioEffect?) {

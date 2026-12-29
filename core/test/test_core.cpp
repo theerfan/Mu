@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 #include "mu/practice.h"
+#include "mu/input.h"
+#include "mu/spark_audio.h"
 #include "mu/spsc.h"
 #include "mu/synth.h"
 #include "mu/vocal.h"
@@ -280,6 +282,89 @@ static void testVocalTracker() {
         "VocalTracker: silence=%d, G2(98Hz) frames=%d, A4(vibrato) frames=%d", silentVoiced, g2Hits, a4Hits);
 }
 
+static void testInterface() {
+  mu::InputSelector sel;
+  float opposite[] = {.2f, -.2f, .1f, -.1f};
+  sel.process(opposite, 2, 2, 0, 1, 48000);
+  CHECK(opposite[0] == .2f && opposite[1] == .1f, "USB opposite-phase channels survive capture");
+  float stereo[] = {.7f, .01f, -.8f, -.02f};
+  sel.process(stereo, 2, 2, 2, 10, 48000);
+  CHECK(std::abs(stereo[0] - .1f) < 1e-5 && std::abs(stereo[1] + .2f) < 1e-5, "USB manual channel bypasses louder bleed");
+  float loud[] = {.8f, -.9f};
+  sel.process(loud, 2, 1, 1, 4, 48000);
+  CHECK(sel.level > 1 && loud[0] == 1 && loud[1] == -1, "USB clipping flagged and bounded");
+
+  for (int sr : {44100, 48000}) {
+    for (int midi : {40, 45, 50, 55, 59, 64}) {
+      mu::InputSelector channel;
+      mu::Tuner tuner(sr);
+      mu::WaitDetector wait(sr);
+      wait.setTarget(&midi, 1, false);
+      mu::PlayAnalyzer scorer(sr);
+      auto note = ev(.4, {midi});
+      scorer.setSong(&note, 1);
+      std::vector<float> guitar(sr * 2);
+      pluck(guitar, sr, .4, midi, .015f, .9);
+      int block = sr / 100;
+      std::vector<float> buf(2 * block);
+      bool tuned = false, matched = false, hit = false;
+      mu::Judgement j[16]; int count = 0;
+      long before = gAllocs.load();
+      for (int i = 0; i + block <= (int)guitar.size(); i += block) {
+        for (int k = 0; k < block; ++k) { buf[2*k] = 0; buf[2*k+1] = guitar[i+k]; }
+        channel.process(buf.data(), block, 2, 0, 16, sr);
+        gdsp::PitchResult pitch; float db;
+        if (tuner.feed(buf.data(), block, pitch, db) && pitch.voiced)
+          tuned |= std::abs(gdsp::freqToMidi(pitch.freqHz) - midi) < .1;
+        mu::WaitStatus st;
+        if (wait.feed(buf.data(), block, st)) matched |= st.matched;
+        count += scorer.process(buf.data(), block, (double)i/sr, j + count, 16 - count);
+      }
+      const bool noAlloc = gAllocs.load() == before;
+      count += scorer.finish(j + count, 16 - count);
+      for (int k = 0; k < count; ++k) hit |= j[k].kind == mu::Kind::Hit;
+      CHECK(channel.selected == 1 && noAlloc && tuned && matched && hit,
+            "USB quiet right-only string %d @%d tuner=%d wait=%d score=%d", midi, sr, tuned, matched, hit);
+    }
+  }
+}
+
+static void testSparkPackets() {
+  using namespace mu::spark;
+  float mono[Frames], stereo[Frames*2]{};
+  uint8_t bytes[Packets * MaxPacket]{};
+  int out = 0, lengths[Packets]{};
+  for (int j = 0; j < Packets; ++j) out += outputBytes(j);
+  stereo[0] = -1.5f; stereo[1] = 1.5f;
+  encode(stereo, bytes);
+  CHECK(out == Frames * 4 && bytes[0] == 1 && bytes[1] == 128 && bytes[2] == 255 && bytes[3] == 127,
+        "Spark GO 44.1 kHz playback fits 10 USB packets, stereo signed LE");
+  for (int stride : {88, 90}) {
+    mu::Tuner tuner(Rate);
+    int samples = 0, hits = 0;
+    bool ok = true;
+    const long before = gAllocs.load();
+    for (int b = 0; b < 55; ++b) {
+      for (int j = 0; j < Packets; ++j) {
+        lengths[j] = j == 9 ? stride : 88;
+        for (int k = 0; k < lengths[j]; k += 2) {
+          int sample = (int)std::round(11000 * std::sin(2 * M_PI * 110 * samples++ / (stride == 88 ? 44000 : Rate)));
+          bytes[j * stride + k] = (uint8_t)sample;
+          bytes[j * stride + k + 1] = (uint8_t)((uint16_t)sample >> 8);
+        }
+      }
+      ok &= decode(bytes, stride, lengths, mono);
+      gdsp::PitchResult p; float db;
+      if (tuner.feed(mono, Frames, p, db) && p.voiced && std::abs(p.freqHz - 110) < .5) ++hits;
+    }
+    CHECK(ok && gAllocs.load() == before && hits > 10, "Spark GO %d-byte packet capture and A2 pitch (%d matches)", stride, hits);
+  }
+  lengths[2] = 93;
+  CHECK(!decode(bytes, 90, lengths, mono), "Spark GO invalid packet length rejected");
+  lengths[2] = 0;
+  CHECK(!decode(bytes, 90, lengths, mono), "Spark GO missing packet rejected");
+}
+
 int main() {
   {
     mu::PlayAnalyzer scorer(44100, 1);
@@ -306,6 +391,8 @@ int main() {
       CHECK(first && second, "quiet repeat after a louder pluck @%d", sr);
     }
   }
+  testInterface();
+  testSparkPackets();
   std::printf("== %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

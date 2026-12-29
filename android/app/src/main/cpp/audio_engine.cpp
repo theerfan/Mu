@@ -25,55 +25,94 @@ AudioEngine::AudioEngine() {
 }
 AudioEngine::~AudioEngine() { close(); }
 
-int AudioEngine::open(bool unprocessed) {
+int AudioEngine::open(bool unprocessed, int inputId, int outputId, int channels) {
   close();
-  auto openOut = [&](oboe::SharingMode mode) {
+  auto openOut = [&](oboe::SharingMode mode, int count) {
     oboe::AudioStreamBuilder ob;
     ob.setDirection(oboe::Direction::Output)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
         ->setSharingMode(mode)->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Mono)->setUsage(oboe::Usage::Game)
+        ->setChannelCount(count)->setDeviceId(outputId)->setFormatConversionAllowed(true)
+        ->setUsage(oboe::Usage::Media)
         ->setContentType(oboe::ContentType::Music)->setDataCallback(this)->setErrorCallback(this);
     return ob.openStream(out_);
   };
-  oboe::Result r = openOut(oboe::SharingMode::Exclusive);
-  if (r != oboe::Result::OK) r = openOut(oboe::SharingMode::Shared);
+  oboe::Result r = outputId ? openOut(oboe::SharingMode::Shared, 2)
+                            : openOut(oboe::SharingMode::Exclusive, 1);
+  if (r != oboe::Result::OK) r = openOut(oboe::SharingMode::Shared, 1);
   if (r != oboe::Result::OK) { LOGW("output open failed: %s", oboe::convertToText(r)); return (int)r; }
+  outChannels_ = out_->getChannelCount();
   const int sr = out_->getSampleRate();
   sr_.store(sr, std::memory_order_release);
   out_->setBufferSizeInFrames(out_->getFramesPerBurst() * 2);
   outBufferFrames_ = out_->getBufferSizeInFrames();
-  auto openIn = [&](oboe::InputPreset preset, oboe::SharingMode mode) {
+  auto openIn = [&](oboe::InputPreset preset, oboe::SharingMode mode, int count) {
     oboe::AudioStreamBuilder ib;
     ib.setDirection(oboe::Direction::Input)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
         ->setSharingMode(mode)->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Mono)->setSampleRate(sr)
+        ->setChannelCount(count)->setSampleRate(sr)->setDeviceId(inputId)->setFormatConversionAllowed(true)
         ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
         ->setInputPreset(preset)->setSessionId(oboe::SessionId::Allocate);
     return ib.openStream(in_);
   };
-  r = openIn(unprocessed ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
-  if (r != oboe::Result::OK && unprocessed) r = openIn(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Exclusive);
-  if (r != oboe::Result::OK) r = openIn(oboe::InputPreset::VoiceRecognition, oboe::SharingMode::Shared);
+  const auto fallback = inputId ? oboe::InputPreset::Generic : oboe::InputPreset::VoiceRecognition;
+  auto tryInput = [&](int count) {
+    auto result = openIn(unprocessed ? oboe::InputPreset::Unprocessed : fallback,
+                         inputId ? oboe::SharingMode::Shared : oboe::SharingMode::Exclusive, count);
+    if (result != oboe::Result::OK) result = openIn(fallback, oboe::SharingMode::Shared, count);
+    return result;
+  };
+  channels = std::clamp(channels, 1, InputSelector::MaxChannels);
+  r = tryInput(channels);
+  if (r != oboe::Result::OK && channels > 2) r = tryInput(2);
+  if (r != oboe::Result::OK && channels > 1) r = tryInput(1);
   if (r != oboe::Result::OK) { LOGW("input open failed: %s", oboe::convertToText(r)); out_->close(); out_.reset(); return (int)r; }
   inputPreset_ = (int)in_->getInputPreset(); sessionId_ = (int)in_->getSessionId();
-  inBuf_.assign(8192, 0.f);
+  inChannels_ = in_->getChannelCount();
+  if (inChannels_ < 1 || inChannels_ > InputSelector::MaxChannels ||
+      outChannels_ < 1 || outChannels_ > 2 || in_->getSampleRate() != sr) {
+    close();
+    return (int)oboe::Result::ErrorInvalidFormat;
+  }
+  prepare(sr);
+  LOGI("opened: sr=%d outBurst=%d outBuf=%d inPreset=%d session=%d", sr, out_->getFramesPerBurst(), outBufferFrames_, inputPreset_, sessionId_);
+  return sr;
+}
+
+int AudioEngine::openSpark(int fd, int maxInput) {
+  close();
+  if (fd < 0 || maxInput < 88 || maxInput > spark::MaxPacket) return -1;
+  inChannels_ = 1;
+  outChannels_ = spark::OutputChannels;
+  sessionId_ = inputPreset_ = 0;
+  outBufferFrames_ = spark::Frames * spark::QueueDepth;
+  sr_.store(spark::Rate);
+  prepare(spark::Rate);
+  spark_ = std::make_unique<SparkStream>(*this, fd, maxInput);
+  return spark::Rate;
+}
+
+void AudioEngine::prepare(int sr) {
+  inBuf_.assign(8192 * inChannels_, 0.f);
+  selector_ = {};
+  capturedFrames_.store(0);
+  selected_.store(0); level_.store(0.f);
+  for (auto& peak : peaks_) peak.store(0.f);
+  tVoiced_.store(false); tDb_.store(-100.f); tFreq_.store(0.f); tConf_.store(0.f);
   makeClick(clickHi_, sr, 1760.f); makeClick(clickLo_, sr, 1175.f);
   play_ = std::make_unique<PlayAnalyzer>(sr);
   tuner_ = std::make_unique<Tuner>(sr);
   collector_ = std::make_unique<OnsetCollector>(sr);
   waiter_ = std::make_unique<WaitDetector>(sr);
   vocal_ = std::make_unique<VocalTracker>(sr);
-  LOGI("opened: sr=%d outBurst=%d outBuf=%d inPreset=%d session=%d", sr, out_->getFramesPerBurst(), outBufferFrames_, inputPreset_, sessionId_);
-  return sr;
 }
 
 bool AudioEngine::start() {
-  if (!out_ || !in_) return false;
+  if (!spark_ && (!out_ || !in_)) return false;
   stop();
   disconnected_.store(false); inCounter_ = 0; analysisCounter_ = 0;
-  framesWritten_ = out_->getFramesWritten();  // stream counters continue across stop/start; the clock follows them
+  framesWritten_ = spark_ ? 0 : out_->getFramesWritten();  // stream counters continue across stop/start; the clock follows them
   framesWrittenA_.store(framesWritten_, std::memory_order_release);
-  inOffset_.store(in_->getFramesRead(), std::memory_order_release);
+  inOffset_.store(spark_ ? 0 : in_->getFramesRead(), std::memory_order_release);
   tsValid_.store(false); activeBank_.store(-1); clickBank_ = -1; backingPlaying_.store(false);
   bandG_ = 0.f; guideG_ = 0.f;
   // Reopening at a new sample rate may have reallocated the click waveforms.
@@ -83,11 +122,13 @@ bool AudioEngine::start() {
   ring_.clear();
   running_.store(true);
   thread_ = std::thread(&AudioEngine::analysisLoop, this);
+  if (spark_) { spark_->start(); return true; }
   if (in_->requestStart() != oboe::Result::OK || out_->requestStart() != oboe::Result::OK) { stop(); return false; }
   return true;
 }
 
 void AudioEngine::stop() {
+  if (spark_) spark_->stop();
   if (out_) out_->requestStop();
   if (in_) in_->requestStop();
   running_.store(false);
@@ -96,6 +137,7 @@ void AudioEngine::stop() {
 
 void AudioEngine::close() {
   stop();
+  spark_.reset();
   if (out_) { out_->close(); out_.reset(); }
   if (in_) { in_->close(); in_.reset(); }
 }
@@ -104,6 +146,7 @@ EngineStatus AudioEngine::status() {
   EngineStatus s; s.sampleRate = sampleRate(); s.outBufferFrames = outBufferFrames_; s.inputPreset = inputPreset_; s.sessionId = sessionId_;
   s.framesWritten = framesWrittenA_.load(); s.droppedSamples = (long long)ring_.dropped();
   s.timestampsValid = tsValid_.load(); s.disconnected = disconnected_.load();
+  if (spark_) s.outBurst = spark::Frames;
   if (out_) {
     s.outBurst = out_->getFramesPerBurst();
     auto x = out_->getXRunCount(); if (x) s.xruns = x.value();
@@ -117,9 +160,36 @@ EngineStatus AudioEngine::status() {
   return s;
 }
 
+// Only stream metadata and atomics. Meter polling never queries timestamps.
+void AudioEngine::captureInfo(float* info) const {
+  info[0] = in_ && in_->usesAAudio() ? in_->getDeviceId() : 0;
+  info[1] = out_ && out_->usesAAudio() ? out_->getDeviceId() : 0;
+  info[2] = inChannels_;
+  info[3] = selected_.load() + 1;
+  info[4] = level_.load();
+  info[5] = capturedFrames_.load();
+  for (int i = 0; i < InputSelector::MaxChannels; ++i) info[6 + i] = peaks_[i].load();
+}
+
 void AudioEngine::waitCallbackIdle() {
   for (int i = 0; i < 200 && inCallback_.load(std::memory_order_acquire) > 0; ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+void AudioEngine::pushCapture(int n, long long fr) {
+  selector_.process(inBuf_.data(), n, inChannels_, channel_.load(), gain_.load(), sampleRate());
+  selected_.store(selector_.selected);
+  level_.store(selector_.level);
+  for (int i = 0; i < inChannels_; ++i) peaks_[i].store(selector_.peaks[i]);
+  capturedFrames_.fetch_add(n);
+  const size_t pushed = ring_.push(inBuf_.data(), (size_t)n);
+  inCounter_ += (long long)pushed;
+  if ((int)pushed < n) {
+    inOffset_.store(fr - inCounter_, std::memory_order_release);
+  }
+  pairSeq_.fetch_add(1, std::memory_order_acq_rel);
+  pairIn_.store(fr, std::memory_order_relaxed); pairOut_.store(framesWritten_, std::memory_order_relaxed);
+  pairSeq_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 // ---------------- audio callback (real-time) ----------------
@@ -127,19 +197,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
   inCallback_.fetch_add(1, std::memory_order_acq_rel);
   float* o = static_cast<float*>(data);
   if (in_) {
-    auto res = in_->read(inBuf_.data(), std::min<int32_t>(frames * 2, (int32_t)inBuf_.size()), 0);
-    if (res && res.value() > 0) {
-      const int n = res.value();
-      const long long fr = in_->getFramesRead();
-      const size_t pushed = ring_.push(inBuf_.data(), (size_t)n);
-      inCounter_ += (long long)pushed;
-      if ((int)pushed < n) {
-        inOffset_.store(fr - inCounter_, std::memory_order_release);
-      }
-      pairSeq_.fetch_add(1, std::memory_order_acq_rel);
-      pairIn_.store(fr, std::memory_order_relaxed); pairOut_.store(framesWritten_, std::memory_order_relaxed);
-      pairSeq_.fetch_add(1, std::memory_order_acq_rel);
-    }
+    auto res = in_->read(inBuf_.data(), std::min<int32_t>(frames * 2, 8192), 0);
+    if (!res && res.error() != oboe::Result::ErrorWouldBlock && res.error() != oboe::Result::ErrorTimeout)
+      disconnected_.store(true);
+    if (res && res.value() > 0) pushCapture(res.value(), in_->getFramesRead());
   }
   const int bank = activeBank_.load(std::memory_order_acquire);
   if (bank != clickBank_) { clickBank_ = bank; clickCursor_ = 0; }
@@ -195,7 +256,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(oboe::AudioStream*, void* dat
       s += toneGain_ * env * (float)(0.65 * std::sin(tonePhase_) + 0.25 * std::sin(2.0 * tonePhase_) + 0.10 * std::sin(3.0 * tonePhase_));
       ++tonePos_;
     }
-    o[i] = std::max(-1.f, std::min(1.f, s));
+    const float sample = disconnected_.load() ? 0.f : std::clamp(s, -1.f, 1.f);
+    o[i * outChannels_] = sample;
+    if (outChannels_ == 2) o[i * 2 + 1] = sample;
   }
   framesWritten_ += frames;
   framesWrittenA_.store(framesWritten_, std::memory_order_release);

@@ -60,9 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.theerfan.mu.audio.AudioRoute
 import com.theerfan.mu.audio.BackingPrefs
-import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.play.ProgressStore
 import com.theerfan.mu.sing.VocalCurriculum
 import com.theerfan.mu.sing.VocalExercise
@@ -121,11 +119,9 @@ fun HomeScreen(
     val guitarSongs = remember(allSongs) { allSongs.filter { it.song.source != "songsterr-vocal" } }
     val vocalSongs = remember(allSongs) { allSongs.filter { it.song.source == "songsterr-vocal" } }
     val progress = remember { ProgressStore(context) }
-    val calibration = remember { CalibrationStore(context) }
     val backingPrefs = remember { BackingPrefs(context) }
     val vocalPrefs = remember { VocalPrefs(context) }
-    val route = remember(resumeTick) { AudioRoute.current(context) }
-    val calibrated = remember(resumeTick, route) { calibration.tap(route) != null || calibration.loopback(route) != null }
+    val openAudio = LocalOpenAudio.current
     val vocalRange = remember(resumeTick) { vocalPrefs.range() }
     val vocalRangeSet = remember(resumeTick) { vocalPrefs.rangeCalibrated }
     val streakDays = remember(resumeTick, version) { progress.streakDays() }
@@ -146,6 +142,15 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Header(streakDays, totalStars, onHelp = { help = true }) }
             item { InstrumentTabs(instrument, onInstrument) }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (instrument == Instrument.GUITAR) {
+                        QuickTool("Tuner", MuColors.cyan, Modifier.weight(1f), onTuner)
+                        QuickTool("Calibrate", MuColors.star, Modifier.weight(1f), onCalibrate)
+                    }
+                    QuickTool("Audio", MuColors.primary, Modifier.weight(1f)) { openAudio?.invoke() }
+                }
+            }
             when (instrument) {
                 Instrument.GUITAR -> {
                     item {
@@ -158,13 +163,6 @@ fun HomeScreen(
                     }
                     item { SearchEntry(onSearch) }
                     featured?.let { f -> item { FeaturedCard(f, progress.bestAny(f.id), resume = f.id == lastId, onPlay = { onPlay(f.id) }) } }
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ToolTile("Tuner", "Get in tune", MuColors.cyan to MuColors.accentLip, Modifier.weight(1f), onTuner) { GaugeGlyph(Modifier.size(30.dp), Color.White) }
-                            ToolTile("Calibrate", if (calibrated) "${route.label} ✓" else "Not set up yet", MuColors.star to MuColors.orange,
-                                Modifier.weight(1f), onCalibrate, alert = !calibrated) { WaveGlyph(Modifier.size(30.dp), Color.White) }
-                        }
-                    }
                     item { SectionHeader("Your songs", Modifier.padding(top = 14.dp), trailing = "${guitarSongs.size}") }
                     items(guitarSongs, key = { it.id }) { e -> SongRow(e, progress.bestAny(e.id), levels[e.id].orEmpty(), onClick = { onPlay(e.id) }, onDelete = { toDelete = e }) }
                     item { ImportTile(importSong) }
@@ -221,7 +219,7 @@ fun HomeScreen(
         "Mu plays song JSON files (schema 1).\n\n" +
             "On a computer: node importer/mu-import.mjs song.gp5 -o song.json (Guitar Pro 3-7, MusicXML, alphaTex), " +
             "then copy song.json to the phone and use “Import a song”, or share it to Mu from any app.\n\n" +
-            "First time: run Calibrate once per output (speaker / headphones), then tune up with the Tuner.",
+            "Check your input and output in Audio. Tap a string in Tuner to lock its pitch. Run Calibrate for each device pair.",
         "Got it", onConfirm = { help = false }, onDismiss = { help = false },
     )
 }
@@ -235,6 +233,15 @@ private fun SearchEntry(onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Text("Search songs and tabs online", color = MuColors.textMuted, modifier = Modifier.weight(1f))
         Pill("Songsterr · Classtab", MuColors.textMuted)
+    }
+}
+
+@Composable
+private fun QuickTool(label: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
+    Row(modifier.height(50.dp).clip(RoundedCornerShape(16.dp)).background(tint.copy(alpha = 0.13f))
+        .clickable(onClick = onClick), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        if (label == "Audio") { WaveGlyph(Modifier.size(20.dp), tint); Spacer(Modifier.width(6.dp)) }
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = tint)
     }
 }
 

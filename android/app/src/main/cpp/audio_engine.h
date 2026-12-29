@@ -8,6 +8,8 @@
 #include <thread>
 #include <vector>
 #include "mu/practice.h"
+#include "mu/input.h"
+#include "spark_stream.h"
 #include "mu/spsc.h"
 #include "mu/synth.h"
 #include "mu/vocal.h"
@@ -27,11 +29,15 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
  public:
   AudioEngine();
   ~AudioEngine();
-  int open(bool unprocessed);  // returns the sample rate, or a negative oboe::Result
+  int open(bool unprocessed, int inputId, int outputId, int channels);  // returns the sample rate, or a negative oboe::Result
+  int openSpark(int fd, int maxInput);
   bool start();
   void stop();
   void close();
   EngineStatus status();
+  void setCapture(int channel, float gain) { channel_.store(channel); gain_.store(gain); }
+  void captureInfo(float* info) const;
+  bool disconnected() const { return disconnected_.load(); }
 
   // ---- UI-thread commands ----
   void setUserOffsetMs(float ms) { userOffsetSec_.store(ms / 1000.0); }
@@ -68,6 +74,10 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   void onErrorAfterClose(oboe::AudioStream* s, oboe::Result r) override { disconnected_.store(true); }
 
  private:
+  friend class SparkStream;
+  std::unique_ptr<SparkStream> spark_;
+  void prepare(int sr);
+  void pushCapture(int n, long long fr);
   void analysisLoop();
   bool setModeSync(Mode m);
   void waitCallbackIdle();
@@ -79,6 +89,11 @@ class AudioEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStre
   std::atomic<int> sr_{48000};
   // callback-owned
   std::vector<float> inBuf_;
+  int inChannels_ = 1, outChannels_ = 1;
+  InputSelector selector_;
+  std::atomic<int> channel_{0}, selected_{0};
+  std::atomic<float> gain_{1.f}, level_{0.f}, peaks_[InputSelector::MaxChannels]{};
+  std::atomic<long long> capturedFrames_{0};
   long long framesWritten_ = 0, inCounter_ = 0;
   int clickBank_ = -1, clickCursor_ = 0; const float* clickWave_ = nullptr; int clickPos_ = 0, clickLen_ = 0; float clickAmp_ = 0;
   // shared

@@ -65,7 +65,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.theerfan.mu.audio.AudioDevices
+import com.theerfan.mu.audio.NativeAudio
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.theerfan.mu.audio.AudioSession
 import kotlin.math.abs
@@ -96,6 +103,13 @@ fun MuTopBar(title: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier
         }
         Text(title, style = MaterialTheme.typography.titleLarge, color = MuColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         actions()
+        LocalOpenAudio.current?.let { open ->
+            TextButton(onClick = open) {
+                WaveGlyph(Modifier.size(20.dp), MuColors.primary)
+                Spacer(Modifier.width(6.dp))
+                Text("Audio", color = MuColors.primary, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -257,30 +271,62 @@ fun KeepScreenOn() {
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
 }
 
-/** Holds the audio engine while this composable is on screen and the activity is resumed. Returns ready state. */
+val LocalAudioDevices = staticCompositionLocalOf<AudioDevices> { error("Missing activity audio devices") }
+val LocalOpenAudio = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** Stop the old session before reconnecting. A dropped ready state pauses practice
+ * and restarts analysis on the next stream, including after a hot-plug. */
 @Composable
 fun rememberAudio(enabled: Boolean): Pair<Boolean, String?> {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val devices = LocalAudioDevices.current
     var ready by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(enabled, lifecycle) {
-        var held = false
-        fun acquire() { if (enabled && !held) { held = AudioSession.acquire(context); ready = held; error = AudioSession.lastError } }
-        fun release() { if (held) { AudioSession.release(); held = false; ready = false } }
-        val obs = LifecycleEventObserver { _, e ->
-            when (e) { Lifecycle.Event.ON_RESUME -> acquire(); Lifecycle.Event.ON_PAUSE -> release(); else -> {} }
+    LaunchedEffect(enabled, lifecycle, devices.revision) {
+        error = null
+        if (!enabled) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(150) // Let Android finish publishing both ports and Compose observe the pause.
+            ready = AudioSession.acquire(context, devices)
+            error = AudioSession.lastError
+            if (!ready) return@repeatOnLifecycle
+            try {
+                val info = FloatArray(14)
+                var frames = 0f
+                var idle = 0
+                var tick = 0
+                while (true) {
+                    delay(100)
+                    if (!NativeAudio.captureInfo(info)) {
+                        error = if (devices.direct) "Spark USB transfer stopped. Reconnect the amp, retry or use Android audio."
+                                else "Audio disconnected. Reconnect the device or retry in Audio."
+                        break
+                    }
+                    if (++tick % 8 == 0) {
+                        devices.inspectUsb()
+                        val issue = AudioSession.recordingError(context)
+                        if (issue != null) { error = issue; break }
+                    }
+                    idle = if (info[5] == frames) idle + 1 else 0
+                    frames = info[5]
+                    if (idle >= 20) {
+                        error = "No audio frames received. Check USB and microphone access, then retry in Audio."
+                        break
+                    }
+                }
+            } finally {
+                ready = false
+                AudioSession.release()
+            }
         }
-        lifecycle.addObserver(obs)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) acquire()
-        onDispose { lifecycle.removeObserver(obs); release() }
     }
     return ready to error
 }
 
 @Composable
 fun MicNeeded(requestMic: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(120.dp).clip(CircleShape).background(MuColors.accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
             MicGlyph(Modifier.size(56.dp), MuColors.accent)
         }

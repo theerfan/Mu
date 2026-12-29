@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -39,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.theerfan.mu.audio.AudioSession
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
 import com.theerfan.mu.sing.VocalCoach
@@ -75,12 +77,8 @@ fun PitchMirrorScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             if (!ready) return@LaunchedEffect
             NativeAudio.startVocal(DoubleArray(0), BooleanArray(0), 0.0, 0f, 0.0, withBacking = false)
             val buf = FloatArray(64 * VocalFrame.FLOATS)
-            var tick = 0
             while (true) {
                 withFrameNanos { }
-                if (++tick % 30 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                    NativeAudio.startVocal(DoubleArray(0), BooleanArray(0), 0.0, 0f, 0.0, withBacking = false)
-                }
                 nowTime = NativeAudio.songTime()
                 val n = NativeAudio.pollVocal(buf)
                 if (n > 0) {
@@ -105,16 +103,19 @@ fun PitchMirrorScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
             else -> MuColors.wrong
         }
 
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val height = LocalConfiguration.current.screenHeightDp
+        val compact = height < 480
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 14.dp)) {
             // Live big readout
-            MuCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+            MuCard(Modifier.fillMaxWidth(), padding = if (compact) 6.dp else 16.dp) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("TARGET ${Notes.midiName(targetMidi)}", style = OverlineStyle.copy(color = MuColors.cyan))
                         Text(
                             if (cur != null) Notes.midiName(cur.midi.roundToInt()) else "Sing a note",
                             color = readoutCol,
-                            fontSize = 36.sp,
+                            fontSize = if (compact) 22.sp else 36.sp,
                             fontWeight = FontWeight.Black,
                         )
                     }
@@ -140,7 +141,7 @@ fun PitchMirrorScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Uni
                 (lo..hi).associateWith { measurer.measure(Notes.midiName(it), st) }
             }
             Canvas(
-                Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(22.dp))
+                Modifier.fillMaxWidth().height((height - if (compact) 236 else 340).coerceAtLeast(90).dp).clip(RoundedCornerShape(22.dp))
                     .background(Color(0xFF0E1117)).border(1.dp, MuColors.stroke, RoundedCornerShape(22.dp))
             ) {
                 val w = size.width; val h = size.height

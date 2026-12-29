@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -23,9 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +41,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +65,7 @@ import kotlin.math.sin
 object TunerMath {
     /** Nearest note and deviation in cents. */
     fun nearest(hz: Double): Pair<Int, Double> { val m = Notes.hzToMidi(hz); val n = m.roundToInt(); return n to (m - n) * 100 }
+    fun centsFrom(hz: Double, targetMidi: Int) = (Notes.hzToMidi(hz) - targetMidi) * 100.0
     /** Closest open string of a tuning (MIDI list), by semitone distance. */
     fun nearestString(hz: Double, tuning: List<Int>): Int = tuning.indices.minBy { abs(Notes.hzToMidi(hz) - tuning[it]) }
     fun median(v: List<Double>): Double = v.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
@@ -70,24 +74,26 @@ object TunerMath {
 @Composable
 fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
     MuScreen {
-        MuTopBar("Tuner", onBack) { Pill("AUTO · STANDARD", MuColors.cyan, MuColors.cyan.copy(alpha = 0.14f)) }
+        var locked by rememberSaveable { mutableStateOf<Int?>(null) }
+        MuTopBar("Tuner", onBack) {
+            TextButton(onClick = { locked = null }) {
+                Text(if (locked == null) "✓ Auto" else "Auto", color = MuColors.cyan, fontWeight = FontWeight.Bold)
+            }
+        }
         if (!hasMic) { MicNeeded(requestMic); return@MuScreen }
         KeepScreenOn()
-        val context = LocalContext.current
         val (ready, error) = rememberAudio(true)
         var freq by remember { mutableFloatStateOf(0f) }
         var level by remember { mutableFloatStateOf(-100f) }
         var voiced by remember { mutableStateOf(false) }
         LaunchedEffect(ready) {
+            voiced = false
+            level = -100f
             if (!ready) return@LaunchedEffect
             NativeAudio.startTuner()
             val buf = FloatArray(4); val hist = ArrayDeque<Double>()
             var silentFrames = 0
-            var tick = 0
             while (true) {
-                if (++tick % 15 == 0 && AudioSession.reconnectIfNeeded(context)) {
-                    NativeAudio.startTuner()
-                }
                 NativeAudio.tuner(buf)
                 level = buf[2]
                 if (buf[3] > 0.5f && buf[0] > 0f) {
@@ -98,77 +104,113 @@ fun TunerScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Unit) {
             }
         }
         if (error != null) Banner(error, MuColors.wrong, Modifier.padding(horizontal = 20.dp))
-        TunerDisplay(freq.toDouble(), voiced, level)
+        TunerDisplay(freq.toDouble(), voiced && ready, level, ready, locked) { locked = it }
     }
 }
 
 private val TUNING = listOf(40, 45, 50, 55, 59, 64)
 
 @Composable
-private fun TunerDisplay(freq: Double, voiced: Boolean, level: Float) {
-    val (note, cents) = if (voiced && freq > 0) TunerMath.nearest(freq) else (-1 to 0.0)
+private fun TunerDisplay(freq: Double, voiced: Boolean, level: Float, ready: Boolean, locked: Int?, onLock: (Int) -> Unit) {
+    val note = if (voiced) TunerMath.nearest(freq).first else -1
+    val near = locked ?: if (voiced) TunerMath.nearestString(freq, TUNING) else -1
+    val midi = TUNING.getOrNull(near)
+    val cents = if (voiced && midi != null) TunerMath.centsFrom(freq, midi) else 0.0
     val inTune = voiced && abs(cents) <= 5
     val target = when { !voiced -> MuColors.textMuted; inTune -> MuColors.perfect; abs(cents) <= 15 -> MuColors.ok; else -> MuColors.wrong }
     val color by animateColorAsState(target, label = "tunerColor")
     val needle by animateFloatAsState(if (voiced) cents.coerceIn(-50.0, 50.0).toFloat() else 0f, spring(dampingRatio = 0.7f, stiffness = 120f), label = "needle")
-    val near = if (voiced) TunerMath.nearestString(freq, TUNING) else -1
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        // Gauge: -50..+50 cents, needle pivots at the bottom
-        Box(Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1.75f), contentAlignment = Alignment.BottomCenter) {
-            Canvas(Modifier.fillMaxSize()) {
-                val r = minOf(size.width / 2f, size.height * 0.95f) - 10.dp.toPx()
-                val c = Offset(size.width / 2, size.height * 0.97f)
-                val tl = Offset(c.x - r, c.y - r); val sz = Size(2 * r, 2 * r); val sw = 16.dp.toPx()
-                // zones: red / amber / green / amber / red across -50..+50 cents mapped to 180°..360°
-                fun ang(cn: Float) = 270f + cn / 50f * 80f
-                drawArc(Color(0x1AFFFFFF), ang(-50f), 160f, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
-                drawArc(MuColors.ok.copy(alpha = 0.35f), ang(-15f), ang(15f) - ang(-15f), false, tl, sz, style = Stroke(sw))
-                drawArc(MuColors.perfect, ang(-5f), ang(5f) - ang(-5f), false, tl, sz, style = Stroke(sw))
-                for (k in -50..50 step 5) {
-                    val a = Math.toRadians(ang(k.toFloat()).toDouble()); val major = k % 25 == 0
-                    val r1 = r - sw - (if (major) 18.dp.toPx() else 10.dp.toPx()); val r2 = r - sw - 4.dp.toPx()
-                    drawLine(Color.White.copy(alpha = if (major) 0.6f else 0.22f),
-                        Offset(c.x + r1 * cos(a).toFloat(), c.y + r1 * sin(a).toFloat()), Offset(c.x + r2 * cos(a).toFloat(), c.y + r2 * sin(a).toFloat()),
-                        strokeWidth = if (major) 4f else 2.5f, cap = StrokeCap.Round)
+    val status = when {
+        !ready -> "Check audio"
+        !voiced -> if (locked == null) "Play one string" else "Play string ${6 - locked}"
+        inTune -> "In tune"
+        abs(cents) > 250 -> "Check the string"
+        cents < 0 -> "Flat · tune up"
+        else -> "Sharp · tune down"
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val wide = maxWidth >= 560.dp
+        val gaugeWidth = if (wide) ((maxHeight - 127.dp) * 1.75f).coerceIn(180.dp, 420.dp) else 320.dp
+        val gauge = @Composable {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Dial(gaugeWidth, needle, color)
+                Text(if (voiced) Notes.midiName(note) else "—", fontSize = 38.sp, fontWeight = FontWeight.Black,
+                    color = if (voiced) Color.White else MuColors.textMuted)
+                Text(if (voiced) "%+.0f cents · %.1f Hz".format(cents, freq) else if (ready) "Listening" else "Input inactive", color = MuColors.textDim,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Pill(status.uppercase(), if (voiced) color else MuColors.textDim, color.copy(alpha = 0.16f))
+            }
+        }
+        val strings = @Composable {
+            Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (locked == null) "Standard · tap a string" else "String ${6 - locked} · ${Notes.midiName(TUNING[locked])}",
+                        color = MuColors.text, fontWeight = FontWeight.Bold)
+                    if (locked != null) {
+                        val hz = Notes.midiToHz(TUNING[locked].toDouble()).toFloat()
+                        TextButton(enabled = ready, onClick = { NativeAudio.playTone(hz, 0.8f, 0.12f) }) {
+                            Text("▶ %.1f Hz".format(hz), color = MuColors.cyan)
+                        }
+                    }
                 }
-                // needle
-                val a = Math.toRadians(ang(needle).toDouble())
-                val tip = Offset(c.x + (r - 6.dp.toPx()) * cos(a).toFloat(), c.y + (r - 6.dp.toPx()) * sin(a).toFloat())
-                drawLine(color.copy(alpha = 0.25f), c, tip, strokeWidth = 14.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(color, c, tip, strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(color, 11.dp.toPx(), c); drawCircle(MuColors.bg, 5.dp.toPx(), c)
+                Headstock(near, inTune, onLock)
+                LevelMeter(level)
+                Text(if (ready) AudioSession.route.input?.label ?: "System input" else "Input inactive",
+                    color = MuColors.textDim, fontSize = 13.sp, maxLines = 1)
             }
         }
-        // Note name under the pivot, glowing when in tune
-        Column(Modifier.offset(y = (-22).dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                if (inTune) Box(Modifier.size(150.dp).clip(CircleShape).background(Brush.radialGradient(listOf(MuColors.perfect.copy(alpha = 0.35f), Color.Transparent))))
-                Text(if (voiced) Notes.midiName(note) else "–", fontSize = 84.sp, fontWeight = FontWeight.Black, color = if (voiced) Color.White else MuColors.textMuted)
+        val scroll = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 10.dp)
+        if (wide) {
+            Row(scroll, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { gauge() }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { strings() }
             }
-            Text(if (voiced) "%+.0f cents · %.1f Hz".format(cents, freq) else " ", color = MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        } else Column(scroll, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            gauge()
+            strings()
         }
-        // Status pill
-        val status = when { !voiced -> "Play one string"; inTune -> "In tune!"; cents < 0 -> "Too low · tighten"; else -> "Too high · loosen" }
-        Row(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.16f)).border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(50))
-            .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (inTune) { Icon(Icons.Filled.Check, null, tint = color, modifier = Modifier.size(20.dp)); Spacer(Modifier.size(6.dp)) }
-            Text(status.uppercase(), color = if (voiced) color else MuColors.textDim, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-        }
-        Headstock(near, inTune)
-        LevelMeter(level)
     }
 }
 
-/** 3 + 3 headstock; the string being tuned lights up in its lane colour (green when in tune). */
 @Composable
-private fun Headstock(near: Int, inTune: Boolean) {
+private fun Dial(width: androidx.compose.ui.unit.Dp, needle: Float, color: Color) {
+    Box(Modifier.widthIn(max = width).fillMaxWidth().aspectRatio(1.75f), contentAlignment = Alignment.BottomCenter) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = minOf(size.width / 2f, size.height * 0.95f) - 10.dp.toPx()
+            val c = Offset(size.width / 2, size.height * 0.97f)
+            val tl = Offset(c.x - r, c.y - r); val sz = Size(2 * r, 2 * r); val sw = 16.dp.toPx()
+            // zones: red / amber / green / amber / red across -50..+50 cents mapped to 180°..360°
+            fun ang(cn: Float) = 270f + cn / 50f * 80f
+            drawArc(Color(0x1AFFFFFF), ang(-50f), 160f, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
+            drawArc(MuColors.ok.copy(alpha = 0.35f), ang(-15f), ang(15f) - ang(-15f), false, tl, sz, style = Stroke(sw))
+            drawArc(MuColors.perfect, ang(-5f), ang(5f) - ang(-5f), false, tl, sz, style = Stroke(sw))
+            for (k in -50..50 step 5) {
+                val a = Math.toRadians(ang(k.toFloat()).toDouble()); val major = k % 25 == 0
+                val r1 = r - sw - (if (major) 18.dp.toPx() else 10.dp.toPx()); val r2 = r - sw - 4.dp.toPx()
+                drawLine(Color.White.copy(alpha = if (major) 0.6f else 0.22f),
+                    Offset(c.x + r1 * cos(a).toFloat(), c.y + r1 * sin(a).toFloat()), Offset(c.x + r2 * cos(a).toFloat(), c.y + r2 * sin(a).toFloat()),
+                    strokeWidth = if (major) 4f else 2.5f, cap = StrokeCap.Round)
+            }
+            // needle
+            val a = Math.toRadians(ang(needle).toDouble())
+            val tip = Offset(c.x + (r - 6.dp.toPx()) * cos(a).toFloat(), c.y + (r - 6.dp.toPx()) * sin(a).toFloat())
+            drawLine(color.copy(alpha = 0.25f), c, tip, strokeWidth = 14.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(color, c, tip, strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+            drawCircle(color, 11.dp.toPx(), c); drawCircle(MuColors.bg, 5.dp.toPx(), c)
+        }
+    }
+}
+
+/** Tap either bank of pegs to lock one target, even when the pitch crosses another note. */
+@Composable
+private fun Headstock(near: Int, inTune: Boolean, onLock: (Int) -> Unit) {
     // pegs: left column top→bottom D A E, right column G B e (index into TUNING)
     val left = listOf(2, 1, 0); val right = listOf(3, 4, 5)
     Row(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { for (i in left) StringPeg(i, near == i, inTune) }
-        Canvas(Modifier.weight(1f).height(200.dp).padding(horizontal = 14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in left) StringPeg(i, near == i, inTune, onLock) }
+        Canvas(Modifier.weight(1f).height(166.dp).padding(horizontal = 14.dp)) {
             val w = size.width; val h = size.height
             val body = Path().apply {
                 moveTo(w * 0.32f, h); lineTo(w * 0.68f, h)
@@ -192,35 +234,34 @@ private fun Headstock(near: Int, inTune: Boolean) {
                 drawCircle(Color(0xFFC9CBD0), 7.dp.toPx(), Offset(px, py))
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { for (i in right) StringPeg(i, near == i, inTune) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { for (i in right) StringPeg(i, near == i, inTune, onLock) }
     }
 }
 
 @Composable
-private fun StringPeg(i: Int, active: Boolean, inTune: Boolean) {
+private fun StringPeg(i: Int, active: Boolean, inTune: Boolean, onLock: (Int) -> Unit) {
     val lane = MuColors.strings[5 - i]
     val bg = when { active && inTune -> MuColors.perfect; active -> lane; else -> MuColors.surfaceHi }
-    Box(Modifier.size(56.dp).clip(CircleShape).background(bg).border(2.dp, if (active) Color.White.copy(alpha = 0.6f) else lane.copy(alpha = 0.5f), CircleShape),
-        contentAlignment = Alignment.Center) {
-        if (active && inTune) Icon(Icons.Filled.Check, "In tune", tint = MuColors.onPrimary, modifier = Modifier.size(28.dp))
-        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(Notes.pcName(TUNING[i] % 12).let { if (i == 5) it.lowercase() else it }, color = if (active) MuColors.onPrimary else Color.White,
-                fontSize = 20.sp, fontWeight = FontWeight.Black)
-        }
+    val label = Notes.midiName(TUNING[i])
+    Box(Modifier.size(52.dp).clip(CircleShape).background(bg)
+        .border(2.dp, if (active) Color.White.copy(alpha = 0.6f) else lane.copy(alpha = 0.5f), CircleShape)
+        .semantics { contentDescription = "String ${6 - i}, $label"; selected = active }
+        .clickable(role = Role.Button) { onLock(i) }, contentAlignment = Alignment.Center) {
+        Text(label, color = if (active) MuColors.onPrimary else Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
     }
 }
 
 @Composable
-private fun LevelMeter(levelDb: Float) {
+internal fun LevelMeter(levelDb: Float) {
     val f = ((levelDb + 70f) / 70f).coerceIn(0f, 1f)
     val shown by animateFloatAsState(f, label = "level")
     Row(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         MicGlyph(Modifier.size(18.dp), MuColors.textMuted)
         Spacer(Modifier.size(10.dp))
         Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x1AFFFFFF))) {
-            Box(Modifier.fillMaxWidth(shown).height(8.dp).background(Brush.horizontalGradient(listOf(MuColors.primary, MuColors.star, MuColors.wrong))))
+            Box(Modifier.fillMaxWidth(shown).height(8.dp).background(when { levelDb >= -0.1f -> MuColors.wrong; levelDb > -6f -> MuColors.star; else -> MuColors.primary }))
         }
         Spacer(Modifier.size(10.dp))
-        Text("%.0f dB".format(levelDb), color = MuColors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("%.0f dBFS".format(levelDb), color = MuColors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }

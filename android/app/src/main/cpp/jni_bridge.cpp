@@ -27,7 +27,22 @@ void packJudgements(JNIEnv* env, jfloatArray out, const mu::Judgement* j, int n)
 
 #define FN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_theerfan_mu_audio_NativeAudio_##name
 
-FN(jint, open)(JNIEnv*, jobject, jboolean unprocessed) { std::lock_guard<std::mutex> l(gMutex); return eng().open(unprocessed); }
+FN(jint, open)(JNIEnv*, jobject, jboolean unprocessed, jint input, jint output, jint channels) {
+  std::lock_guard<std::mutex> l(gMutex);
+  return eng().open(unprocessed, input, output, channels);
+}
+FN(jint, openSpark)(JNIEnv*, jobject, jint fd, jint maxInput) {
+  std::lock_guard<std::mutex> l(gMutex);
+  return eng().openSpark(fd, maxInput);
+}
+FN(void, setCapture)(JNIEnv*, jobject, jint channel, jfloat gain) { eng().setCapture(channel, gain); }
+FN(jboolean, captureInfo)(JNIEnv* env, jobject, jfloatArray out) {
+  std::lock_guard<std::mutex> l(gMutex);
+  float info[6 + mu::InputSelector::MaxChannels] = {};
+  eng().captureInfo(info);
+  env->SetFloatArrayRegion(out, 0, std::min<jsize>(env->GetArrayLength(out), 6 + mu::InputSelector::MaxChannels), info);
+  return !eng().disconnected();
+}
 FN(jboolean, start)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); return eng().start(); }
 FN(void, stop)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().stop(); }
 FN(void, close)(JNIEnv*, jobject) { std::lock_guard<std::mutex> l(gMutex); eng().close(); }
