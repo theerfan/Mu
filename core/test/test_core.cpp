@@ -139,6 +139,37 @@ static mu::ExpectedEvent ev(double t, std::initializer_list<int> m) {
   mu::ExpectedEvent e; e.t = t; e.dur = 0.5f; for (int v : m) e.midi[e.n++] = v; return e;
 }
 
+// A missed beat must be visible while the target is still near the playhead.
+// A late note or chord needs its full analysis window even after that deadline.
+static void testLiveFeedback(int sr) {
+  const auto expected = ev(.4, {45});
+  for (int scenario = 0; scenario < 3; ++scenario) {
+    auto event = scenario == 2 ? ev(.4, {48, 52, 55, 60, 64}) : expected;
+    mu::PlayAnalyzer play(sr);
+    play.setSong(&event, 1);
+    std::vector<float> x(2 * sr);
+    if (scenario == 1) pluck(x, sr, .49, 45, .55, 1.);
+    if (scenario == 2) strum(x, sr, .45, {48, 52, 55, 60, 64});
+    int count = 0;
+    double delay = 0;
+    mu::Judgement result, batch[16];
+    for (int i = 0; i + sr / 100 <= (int)x.size(); i += sr / 100) {
+      const int n = play.process(&x[i], sr / 100, (double)i / sr, batch, 16);
+      for (int j = 0; j < n; ++j) if (batch[j].index == 0) {
+        delay = (double)(i + sr / 100) / sr - event.t;
+        result = batch[j];
+        ++count;
+      }
+    }
+    if (!scenario)
+      CHECK(count == 1 && result.kind == mu::Kind::Miss && delay > .13 && delay < .28,
+            "live miss after %.0f ms @%d", delay * 1000, sr);
+    else
+      CHECK(count == 1 && result.kind == mu::Kind::Hit && delay > .23,
+            "pending %s kept through analysis (%.0f ms) @%d", scenario == 1 ? "note" : "chord", delay * 1000, sr);
+  }
+}
+
 static void testPlay(int sr) {
   // expected song
   std::vector<mu::ExpectedEvent> song = {
@@ -462,6 +493,7 @@ int main() {
   testTunerDecay();
   testInterface();
   testSparkPackets();
+  testLiveFeedback(44100); testLiveFeedback(48000);
   std::printf("== %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

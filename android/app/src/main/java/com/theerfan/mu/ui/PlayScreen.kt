@@ -149,7 +149,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     val judged = remember { mutableStateMapOf<Int, Judgement>() }
     var extraCount by remember { mutableIntStateOf(0) }
     var last by remember { mutableStateOf<Judgement?>(null) }
-    var lastWallMs by remember { mutableStateOf(0L) }
+    // Expire by elapsed time even when Wait mode stops the song clock.
+    LaunchedEffect(last) {
+        if (last != null) {
+            delay(1400)
+            last = null
+        }
+    }
     var streak by remember { mutableIntStateOf(0) }
     var summary by remember { mutableStateOf<Summary?>(null) }
     var finished by remember { mutableStateOf(false) }
@@ -261,6 +267,12 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val n0 = exp.counts.take(from).sum()
             val n1 = n0 + exp.counts.slice(from until to).sum()
             NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
+            if (fromOverride == null) {
+                // A rewind starts a fresh pass. Never pre-colour an upcoming
+                // target or let an old hit skip it in Wait mode.
+                last = null
+                judged.keys.filter { it in from until to }.forEach { judged.remove(it) }
+            }
             segBase = from
             segEnd = to
             val clicks = if (countIn > 0) Timing.clicksFrom(song, sp, t0, countIn, clickThrough)
@@ -292,7 +304,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     }
 
     fun resetStats() {
-        judged.clear(); extraCount = 0; last = null; lastWallMs = 0L; streak = 0
+        judged.clear(); extraCount = 0; last = null; streak = 0
         summary = null; newBest = false; struggle = 0f; waitingIndex = null; waitHint = null
     }
 
@@ -371,10 +383,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         fun recordJudgement(j: Judgement) {
             if (j.kind == Kind.EXTRA) extraCount++
             if (j.kind != Kind.EXTRA && j.index >= 0) judged[j.index] = j
-            if (j.kind != Kind.MISS || last == null || j.songTime >= (last?.songTime ?: 0f)) {
-                last = j
-                lastWallMs = System.currentTimeMillis()
-            }
+            // Incidental noise should not displace feedback on a scored target.
+            if (j.kind != Kind.EXTRA || last == null || last?.kind == Kind.EXTRA) last = j
             streak = if (j.kind == Kind.HIT) streak + 1 else if (j.kind == Kind.EXTRA) streak else 0
             struggle = when (j.kind) {
                 Kind.MISS, Kind.WRONG -> struggle + 0.34f
@@ -441,7 +451,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         if (restartAt != null) { waitDoneOutcome = "tempo"; break }
                         if (skipRequested) {
                             skipRequested = false
-                            recordJudgement(Judgement(Kind.MISS, Grade.NONE, idx, 0f, tt[idx].toFloat(), -1, 0f, -1f, -1, -1))
+                            recordJudgement(Judgement(Kind.MISS, Grade.NONE, idx, 0f, tt[idx].toFloat(), -1, 0f, -1f, -1, -1, untimed = true))
                             waitDoneOutcome = "wait_advance"
                             break
                         }
@@ -456,7 +466,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                                 val missPc = waitBuf[4].toInt()
                                 val extraPc = waitBuf[5].toInt()
                                 if (matched) {
-                                    recordJudgement(Judgement(Kind.HIT, Grade.PERFECT, idx, 0f, tt[idx].toFloat(), detMidi, cents, 1f, -1, -1))
+                                    recordJudgement(Judgement(Kind.HIT, Grade.PERFECT, idx, 0f, tt[idx].toFloat(), detMidi, cents, 1f, -1, -1, untimed = true))
                                     waitDoneOutcome = "wait_advance"
                                     break
                                 } else if (heard) {
@@ -500,6 +510,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
         NativeAudio.stopAll()
 
+        // The last Wait target has no scrolling tail to show its result.
+        if (handedToWait && (outcome == "end" || outcome == "loop")) delay(700)
         when (outcome) {
             "end" -> finishRun(completed = true)
             "wait_resume" -> {
@@ -526,8 +538,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                             showToast("Clean loop (${(acc * 100).roundToInt()}%)! Speeding up to ${(nextSpeed * 100).roundToInt()}%", MuColors.primary)
                         }
                     }
-                    // Clear judged status inside the loop range so notes light up fresh on the next pass
-                    for (idx in loopFirst until endIdx) judged.remove(idx)
                     playFrom(activeLoop.start, countIn = maxOf(2, barEvery / 2), useSpeed = nextSpeed)
                 }
             }
@@ -594,7 +604,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val liveBanner: Pair<String, Color>? = when {
                 activeToast != null -> activeToast
                 waitingIndex != null && waitHint != null -> (waitHint!! to MuColors.cyan)
-                last != null && nowMs - lastWallMs < 1800L -> {
+                last?.kind == Kind.WRONG || last?.kind == Kind.PARTIAL -> {
                     val lj = last!!
                     feedback(lj, song.events.getOrNull(lj.index)?.notes?.map { it.midi }) to judgementColor(lj)
                 }
@@ -637,7 +647,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     )
                 },
             ) {
-                Highway(song, speed.toDouble(), times, beats, barEvery, shown, judged, it, waitingIndex = waitingIndex)
+                Highway(song, speed.toDouble(), times, beats, barEvery, shown, judged, it, waitingIndex = waitingIndex, latest = last.takeUnless { paused })
             }
         }
         Phase.RESULTS -> MuScreen { Results(summary, finished, practice, newBest, onRetry = { phase = Phase.SETUP }, onBack = onBack) }

@@ -25,6 +25,8 @@ For Spark GO, choose **Spark GO USB**. [Bluetooth playback takes priority over U
 
 The mic is optional. **Mic off** turns on live feedback when clicked. **Wait mode** holds each target until you match it or skip. The tuner uses one string at a time. Wear headphones to prevent the guide from registering as your performance. If attacks consistently register late, increase the mic offset in settings.
 
+On the fretboard, correct notes turn green. The label above the playhead shows on time (✓), early (←) or late (→) with the timing offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**.
+
 Mic input is analyzed locally. Switching away pauses playback and releases the mic. Reloading closes the current session and clears its imports and results. Mu does not upload files or store practice history.
 
 If your browser blocks local microphone access, try Chrome, or serve the build on the loopback interface from the repository root.

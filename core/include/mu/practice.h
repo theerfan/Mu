@@ -52,7 +52,7 @@ class PlayAnalyzer {
   // Song over (or stopped): judge pending onsets with what is there and mark all remaining events Miss.
   int finish(Judgement* out, int maxOut);
   Windows windows;
-  float lateGraceSec = 1.0f;    // how long after an event's ok window a miss is declared (analysis delay)
+  float lateGraceSec = 0.10f;   // allow for onset detection after the timing window closes
   gdsp::ChordVerifier& verifier() { return cv_; }
   int sampleRate() const { return sr_; }
   int hop() const { return hop_; }

@@ -2,6 +2,12 @@ import { lowerBound, noteName, pcs, clamp } from './song.mjs';
 
 const colors = ['#ff738a', '#ffac63', '#ffdc60', '#68e69a', '#62bdff', '#b794ff', '#ef8fe7', '#77dedc'];
 const green = '#68f29a';
+const frets = ['#868d98', '#ef762a', '#b44bd5', '#eda008', '#e6527b', '#239fe1'];
+const fretColor = (n) => frets[n > 0 ? 1 + ((n - 1) % (frets.length - 1)) : 0];
+const scoredFill = (mark) => mark.result?.color ?? (mark.correct ? green : '#ff7a79');
+const stampColor = (mark) =>
+  mark.result?.icon === '←' || mark.result?.icon === '→' ? '#ffce62' : scoredFill(mark);
+
 export function cover(el, index) {
   // A stack of offset rings, with a different ink for each exercise.
   const ink = [green, '#ffb26c', '#87bdff', '#bf92ff'][index % 4];
@@ -41,12 +47,12 @@ export function draw(canvas, state) {
   ctx.clearRect(0, 0, w, h);
   const narrow = w < 600;
   const inset = narrow ? 39 : 64;
-  const head = inset + clamp(w * 0.094, 28, 140);
+  const head = inset + (voice ? clamp(w * 0.094, 28, 140) : clamp(w * 0.22, 72, 245));
   const pps = clamp((w - head) / 7.25, 105, 230) * zoom;
   const from = pos - (head - inset) / pps,
     to = pos + (w - head) / pps;
   const x = (t) => head + (t - pos) * pps;
-  const top = Math.min(62, h * 0.19),
+  const top = voice ? Math.min(62, h * 0.19) : clamp(h * 0.2, 42, 68),
     bottom = h - Math.min(32, h * 0.095);
   const gap = (bottom - top) / Math.max(1, song.tuning.length - 1);
   const y = (i) => (song.tuning.length === 1 ? h / 2 : top + i * gap);
@@ -71,6 +77,10 @@ export function draw(canvas, state) {
     ctx.fillStyle = color;
     ctx.fill();
   }
+  function stamp(mark, x, y, radius) {
+    box(x - radius, y - radius, 2 * radius, 2 * radius, radius, '#151922');
+    text(mark.result.icon, x, y + 1, stampColor(mark), radius * 1.5, 800);
+  }
   if (loop) {
     ctx.fillStyle = '#62ee9010';
     ctx.fillRect(x(loop.t), 0, (loop.end - loop.t) * pps, h);
@@ -89,7 +99,7 @@ export function draw(canvas, state) {
   if (!voice)
     for (let i = 0; i < song.tuning.length; i++) {
       const py = Math.round(y(i)) + 0.5;
-      line(inset, py, w, py, colors[i] + '57', 1 + i * 0.17);
+      line(inset, py, w, py, i >= song.tuning.length - 3 ? '#b09c77' : '#959ca5', 1 + i * 0.25);
     }
   const low = song.low + shift - 1,
     high = song.high + shift + 1;
@@ -117,14 +127,14 @@ export function draw(canvas, state) {
   ctx.fillStyle = green;
   ctx.fill();
   let lastLabel = -80;
-  const start = Math.max(0, lowerBound(song.events, from - 0.3) - 1);
+  const start = Math.max(0, lowerBound(song.events, from - 4) - 1);
   for (let i = start; i < song.events.length; i++) {
     const ev = song.events[i],
       px = x(ev.t);
     if (px > w + 22) break;
     const active = Math.abs(px - head) < 6;
     const mark = marks.get(i);
-    const result = mark === undefined ? null : mark ? green : '#ff7a79';
+    const result = mark ? scoredFill(mark) : null;
     const future = ev.t >= pos - 0.04;
     ctx.globalAlpha = future || result ? 1 : 0.38;
     if (voice) {
@@ -140,23 +150,42 @@ export function draw(canvas, state) {
       { hammer: 'H', pull: 'P', bend: 'Bend', slide: 'Slide', palm_mute: 'P.M.' }[
         ev.tech[0]?.type ?? ev.tech[0]
       ];
-    if (tag && px - lastLabel > 38) {
-      text(tag.slice(0, 12), px, top * 0.55, ev.chord ? '#f3f6fc' : '#abb4c1', ev.chord ? 16 : 11, 650);
+    if (tag && px - lastLabel > 38 && (!state.recent || px > head + 26)) {
+      text(tag.slice(0, 12), px + 12, top * 0.46, ev.chord ? '#f3f6fc' : '#abb4c1', ev.chord ? 16 : 11, 650);
       lastLabel = px;
     }
     for (const n of ev.notes) {
-      const col = result || colors[n.string - 1],
-        row = y(n.string - 1);
-      const size = clamp(gap * 0.66, 16, narrow ? 27 : 33);
-      const width = size + (n.fret > 9 ? 8 : 0);
-      const len = Math.max(0, ev.dur * pps - 9);
-      if (len > width / 2) {
-        box(px, row - 4, len, 8, 4, col + '30');
-        line(px, row, px + len - 2, row, col + 'a8', 1.5);
+      const col = result || fretColor(n.fret);
+      const row = y(n.string - 1);
+      const size = clamp(gap * 0.92, 12, narrow ? 34 : 42);
+      const headWidth = size + (n.fret > 9 ? 8 : 0);
+      let width = Math.max(headWidth, ev.dur * pps - 3);
+      for (let j = i + 1; j < song.events.length; j++) {
+        const next = song.events[j];
+        const available = (next.t - ev.t) * pps - 3;
+        if (available >= width) break;
+        if (next.notes.some((other) => other.string === n.string)) {
+          width = Math.max(14, available);
+          break;
+        }
+        width = Math.max(headWidth, available);
       }
-      if (active) box(px - width / 2 - 3, row - size / 2 - 3, width + 6, size + 6, 10, '#fafcff');
-      box(px - width / 2, row - size / 2, width, size, 7, col);
-      text(n.fret, px, row + 1, '#10151b', Math.max(12, size * 0.57), 760);
+      const cap = Math.min(headWidth, width);
+      const left = px, y0 = row - size / 2;
+      if (left + width < inset || left >= w) continue;
+      if (active) box(left - 2, y0 - 2, width + 4, size + 4, size / 2 + 2, '#fafcff');
+      box(left, y0, width, size, size / 2, col);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, y0, width, size / 2);
+      ctx.clip();
+      box(left, y0, width, size, size / 2, '#ffffff24');
+      ctx.restore();
+      const font = Math.min(size * 0.74, cap * (n.fret > 9 ? 0.66 : 1.05));
+      text(n.fret, left + cap / 2, row + 2, '#00000075', font, 750);
+      text(n.fret, left + cap / 2, row + 0.5, 'white', font, 750);
+      const radius = Math.min(size * 0.38, (width - cap - 4) / 2);
+      if (mark?.result && radius >= 6) stamp(mark, left + width - radius - 4, row, radius);
     }
   }
   ctx.globalAlpha = 1;
@@ -185,5 +214,16 @@ export function draw(canvas, state) {
         const pc = pcs[m % 12];
         text(i === 0 && m >= 64 ? pc.toLowerCase() : pc, inset / 2, y(i), colors[i], narrow ? 15 : 17, 680);
       });
+  if (!voice && state.recent) {
+    const { result } = state.recent;
+    const font = narrow ? 13 : 16;
+    ctx.font = '750 ' + font + 'px -apple-system, BlinkMacSystemFont, sans-serif';
+    const width = ctx.measureText(result.text).width + 46;
+    const left = Math.max(4, head - width - 5);
+    const cy = Math.min(24, top * 0.42);
+    box(left, cy - 15, width, 30, 15, '#222a35');
+    stamp(state.recent, left + 16, cy, 12);
+    text(result.text, left + 32, cy + 1, 'white', font, 750, 'left');
+  }
   return (cursorX) => pos + (cursorX - head) / pps;
 }

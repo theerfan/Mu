@@ -44,6 +44,21 @@ class PlayTest {
         assertEquals("Wrong chord: missing B, extra C", feedback(j(Kind.WRONG, Grade.GOOD, 0, 50f, miss = 11, extra = 0), listOf(48, 52, 55, 59)))
     }
 
+    @Test fun noteResultsDistinguishTimingPitchAndUntimedWaitMode() {
+        val perfect = j(Kind.HIT, Grade.PERFECT, 2, -12f)
+        assertEquals("On time", perfect.resultText(false))
+        assertEquals("Early · 47 ms", j(Kind.HIT, Grade.GOOD, 3, -46.6f).resultText(false))
+        assertEquals("Late · 112 ms", j(Kind.HIT, Grade.OK, 0, 112.2f).resultText(true))
+        val wrong = j(Kind.WRONG, Grade.PERFECT, 3)
+        assertEquals("Wrong note", wrong.resultText(false))
+        assertEquals("Wrong chord", wrong.resultText(true))
+        assertEquals("Octave off", j(Kind.PARTIAL, Grade.GOOD, 0).resultText(false))
+        val miss = j(Kind.MISS, Grade.NONE, 1)
+        assertEquals("Missed", miss.resultText(false))
+        assertEquals("Matched", perfect.copy(untimed = true).resultText(false))
+        assertEquals("Skipped", miss.copy(untimed = true).resultText(false))
+    }
+
     @Test fun tunerMath() {
         val (n, c) = TunerMath.nearest(110.0)
         assertEquals(45, n); assertEquals(0.0, c, 1e-6)

@@ -100,7 +100,7 @@ int PlayAnalyzer::process(const float* x, int n, double t0, Judgement* out, int 
       if (!matched_[k] && std::fabs(ev_[k].t - t) < bestD) { bestD = std::fabs(ev_[k].t - t); best = k; }
     return best >= 0 && ev_[best].n >= 2;
   };
-  while (nPend_ > 0) {
+  while (nPend_ > 0 && nOut < maxOut) {
     const Pending p = pend_[0];
     const long long maxWin = candidateIsChord(p.t) ? chordWin : singleWin;
     long long end = p.idx + maxWin;
@@ -168,6 +168,11 @@ int PlayAnalyzer::flushMisses(double now, Judgement* out, int maxOut) {
   int k = 0;
   while (missCursor_ < nEv_ && ev_[missCursor_].t + windows.ok + lateGraceSec < now && k < maxOut) {
     if (!matched_[missCursor_]) {
+      // A silent beat can be marked immediately after the detector catches up.
+      // An attack inside its window may still be waiting for pitch/chord audio.
+      const double target = ev_[missCursor_].t;
+      for (int i = 0; i < nPend_; ++i)
+        if (std::abs(pend_[i].t - target) <= windows.ok) return k;
       matched_[missCursor_] = 2;
       Judgement j; j.kind = Kind::Miss; j.index = missCursor_; j.songTime = (float)ev_[missCursor_].t; out[k++] = j;
     }

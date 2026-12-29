@@ -6,11 +6,39 @@ import kotlin.math.roundToInt
 enum class Kind { HIT, PARTIAL, WRONG, MISS, EXTRA }
 enum class Grade { PERFECT, GOOD, OK, NONE }
 
+enum class NoteResult { ON_TIME, EARLY, LATE, OCTAVE, WRONG, MISSED, EXTRA, MATCHED, SKIPPED }
+
 /** One judgement from the native scorer (mucore PlayAnalyzer). */
 data class Judgement(
     val kind: Kind, val grade: Grade, val index: Int, val dtMs: Float, val songTime: Float,
     val detMidi: Int, val cents: Float, val chordScore: Float, val missingPc: Int, val extraPc: Int,
+    val untimed: Boolean = false, // Wait mode matches and skips have no timing offset.
 ) {
+    val result: NoteResult get() = when (kind) {
+        Kind.HIT -> when {
+            untimed -> NoteResult.MATCHED
+            grade == Grade.PERFECT -> NoteResult.ON_TIME
+            dtMs < 0 -> NoteResult.EARLY
+            else -> NoteResult.LATE
+        }
+        Kind.PARTIAL -> NoteResult.OCTAVE
+        Kind.WRONG -> NoteResult.WRONG
+        Kind.MISS -> if (untimed) NoteResult.SKIPPED else NoteResult.MISSED
+        Kind.EXTRA -> NoteResult.EXTRA
+    }
+
+    fun resultText(chord: Boolean) = when (result) {
+        NoteResult.ON_TIME -> "On time"
+        NoteResult.EARLY -> "Early · ${abs(dtMs).roundToInt()} ms"
+        NoteResult.LATE -> "Late · ${dtMs.roundToInt()} ms"
+        NoteResult.OCTAVE -> "Octave off"
+        NoteResult.WRONG -> if (chord) "Wrong chord" else "Wrong note"
+        NoteResult.MISSED -> "Missed"
+        NoteResult.EXTRA -> "Extra note"
+        NoteResult.MATCHED -> "Matched"
+        NoteResult.SKIPPED -> "Skipped"
+    }
+
     companion object {
         const val FLOATS = 10
         fun unpack(a: FloatArray, n: Int): List<Judgement> = List(n) { i ->

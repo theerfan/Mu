@@ -27,6 +27,8 @@ old one (an APK from before this change needs one uninstall).
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
 5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
 
+Watch the label above the playhead. Correct notes turn green. A check means on time, and arrows show early (←) or late (→) with the offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**.
+
 The whole app follows rotation. Switch on **Audio → Keep landscape** to stay sideways across screens, either side up.
 
 ## Spark GO USB on Android (experimental)

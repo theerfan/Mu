@@ -7,6 +7,7 @@ import { devicePanel } from './devices.mjs';
 import { recordingSong, waveform } from './recording.mjs';
 import { icon } from './icons.mjs';
 import { cover, draw } from './chart.mjs';
+import { noteResult } from './feedback.mjs';
 
 const $ = (id) => document.getElementById(id);
 const pressed = (id, value) => $(id).setAttribute('aria-pressed', String(value));
@@ -28,6 +29,7 @@ const state = {
   click: false,
   loop: null,
   marks: new Map(),
+  recent: null,
   trace: [],
 };
 let run = null,
@@ -56,9 +58,19 @@ function feedback(message = '', bad = false) {
   $('feedback').textContent = message;
   $('feedback').classList.toggle('bad', bad);
 }
-function mark(i, correct) {
-  state.hits += Number(correct) - Number(state.marks.get(i) ?? false);
-  state.marks.set(i, correct);
+let resultTimer;
+function mark(i, correct, result) {
+  state.hits += Number(correct) - Number(state.marks.get(i)?.correct ?? false);
+  const mark = { correct, result };
+  state.marks.set(i, mark);
+  if (result && !state.voice) {
+    state.recent = mark;
+    clearTimeout(resultTimer);
+    resultTimer = setTimeout(() => {
+      state.recent = null;
+      if (run?.held || !run) render();
+    }, 1400);
+  }
   $('score').hidden = false;
   const hits = state.hits;
   $('score').textContent = hits + ' / ' + state.marks.size;
@@ -66,6 +78,8 @@ function mark(i, correct) {
 function clearScore() {
   state.hits = 0;
   state.marks.clear();
+  state.recent = null;
+  clearTimeout(resultTimer);
   state.trace.length = 0;
   $('score').hidden = true;
   feedback();
@@ -425,10 +439,19 @@ function hold() {
   render();
 }
 function advance(ok) {
-  if (!run?.held) return;
-  mark(run.next, ok);
-  if (++run.next >= run.to) complete();
-  else hold();
+  if (!run?.held || run.finishing) return;
+  mark(run.next, ok, noteResult(ok ? 0 : 3, 0, 0, false, true));
+  if (++run.next < run.to) return hold();
+  if (state.voice) return complete();
+  // Show the last match or skip before opening the summary or repeating.
+  const finished = run;
+  run.finishing = true;
+  $('skip').hidden = true;
+  feedback(state.recent.result.text);
+  render();
+  setTimeout(() => {
+    if (run === finished) complete();
+  }, 700);
 }
 function mismatch(midi, missing, extra) {
   if (midi >= 0) return 'Heard ' + noteName(midi);
@@ -443,9 +466,10 @@ function judge(n) {
   for (let k = 0; k < n; k++) {
     const [index, kind, grade, dt, midi, missing, extra] = rows.subarray(k * 8, k * 8 + 7);
     if (index < 0) continue;
-    mark(run.base + index, kind === 0);
-    const timing = grade === 0 ? 'Perfect' : Math.abs(Math.round(dt)) + ' ms ' + (dt < 0 ? 'early' : 'late');
-    feedback([timing, 'Octave off', mismatch(midi, missing, extra), 'Miss'][kind], kind !== 0);
+    const i = run.base + index;
+    const result = noteResult(kind, grade, dt, state.song.events[i].notes.length > 1);
+    mark(i, kind === 0, result);
+    feedback(kind === 2 ? mismatch(midi, missing, extra) : result.text, kind !== 0);
   }
 }
 function micBlock(block) {
@@ -468,7 +492,7 @@ function micBlock(block) {
     $('pitch').style.color = freq && Math.abs(deviation) <= 5 ? 'var(--green)' : '';
     return;
   }
-  if (!run || state.song.file) return;
+  if (!run || run.finishing || state.song.file) return;
   const t = time - run.origin - audio.outputDelay - numeric('offset') / 1000;
   if (run.held && time < run.since) return;
   if (!state.voice) {
@@ -516,7 +540,7 @@ function micBlock(block) {
       run.hits = good ? run.hits + 1 : 0;
       if (
         run.hits >= Math.min(6, Math.max(1, Math.floor((ev.dur / state.speed) * 30))) &&
-        !state.marks.get(index)
+        !state.marks.get(index)?.correct
       )
         mark(index, true);
       if (midi >= 0)

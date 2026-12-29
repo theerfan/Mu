@@ -138,6 +138,7 @@ try {
   await click('wait');
   await wait('mic', 'Mic on');
   await click('play');
+  await wait('feedback', 'Matched');
   await wait('stats', '1 of 1');
   await close();
   await click('sing');
@@ -152,6 +153,7 @@ try {
   await close();
   await click('guitar');
   await click('play');
+  await wait('feedback', 'Missed');
   await page.waitForSelector('#resultsDlg');
   assert.match(await text('stats'), /0 of 1/); // sustained tone without a new attack
   await close();
