@@ -16,6 +16,17 @@ page.on('request', (r) => {
 await page.addInitScript(() => {
   // Inject a synthetic E2 through a real MediaStream and AudioWorklet. The input is opt-in.
   window.requests = 0;
+  // Inspect the mono signal before the muted monitor. A stereo output with
+  // one empty side would lose half its level when downmixed by the analyser.
+  const connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (destination, ...args) {
+    if (this instanceof AudioWorkletNode) {
+      window.guitarMeter = this.context.createAnalyser();
+      connect.call(this, window.guitarMeter);
+      window.monitor = destination;
+    }
+    return connect.call(this, destination, ...args);
+  };
   Object.defineProperty(navigator, 'mediaDevices', {
     value: {
       async enumerateDevices() {
@@ -189,6 +200,11 @@ try {
   await wait('peak', 'dBFS');
   await page.locator('#boost').fill('10');
   await wait('gain', '+10 dB');
+  await page.waitForFunction(() => {
+    const samples = new Float32Array(window.guitarMeter.fftSize);
+    window.guitarMeter.getFloatTimeDomainData(samples);
+    return Math.abs(Math.max(...samples) - 0.05) < 0.002 && window.monitor.gain.value === 0;
+  });
   await click('soundCheck');
   await page.evaluate(() => {
     const t = window.signal.currentTime;

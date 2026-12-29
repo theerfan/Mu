@@ -121,6 +121,7 @@ export class Audio {
       this.source = ctx.createMediaStreamSource(stream);
       this.capture = new AudioWorkletNode(ctx, 'mu-capture', {
         channelCountMode: 'max',
+        outputChannelCount: [1], // The selected guitar channel should reach both ears.
         channelInterpretation: 'discrete',
       });
       this.configureInput();
