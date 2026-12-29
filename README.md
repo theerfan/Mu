@@ -2,8 +2,7 @@
 
 **Browser on Mac, Windows or Linux** — Open the standalone `Mu.html` build in a browser. Drop in your own score, text tab or audio recording. [Web features, controls and build instructions](web/README.md)
 
-**Android app: [download the latest APK](https://github.com/theerfan/Mu/releases/latest/download/mu.apk)** (rebuilt on every push to
-`main`; see [Releases](https://github.com/theerfan/Mu/releases/latest)). Details in [`android/README.md`](android/README.md).
+**Android** — Open the [latest release](https://github.com/theerfan/Mu/releases/latest) and download the file ending in `.apk` under **Assets**. See the [Android guide](android/README.md) for setup, landscape mode, string tuning and experimental Spark GO USB support.
 
 Architecture: see [ARCHITECTURE.md](ARCHITECTURE.md). This README covers the C++17 DSP PoC in `dsp/`.
 

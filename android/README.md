@@ -8,10 +8,9 @@ minSdk 26 (Android 8.0), target/compile 35, ABIs arm64-v8a + x86_64.
 # JDK 17+ and an Android SDK with: platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1
 ANDROID_HOME=/path/to/sdk ./build_apk.sh      # JVM unit tests + debug APK -> ../dist/mu-debug.apk
 ```
-CI (`.github/workflows/android.yml`) runs the native tests and the same Gradle build on every push. Every push to
-`main` replaces the rolling **`android`** release (tag moved to that commit, version `0.2.<run number>`), so
-<https://github.com/theerfan/Mu/releases/latest/download/mu.apk> and the repo page's Releases box always point at the
-newest build. All builds, CI and local, sign with the committed `app/debug.keystore`, so a new APK installs over the
+Every push to `main` starts the Android workflow. It runs native and Android tests and publishes a versioned APK.
+Open the [latest release](https://github.com/theerfan/Mu/releases/latest) and select `mu-v0.2.<run number>.apk` under **Assets**.
+All builds, CI and local, sign with the committed `app/debug.keystore`, so a new APK installs over the
 old one (an APK from before this change needs one uninstall).
 
 ## Install (sideload)
