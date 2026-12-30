@@ -33,7 +33,12 @@ The whole app follows rotation. Switch on **Audio → Keep landscape** to stay s
 
 ## Pause and mix
 
-Tap the fretboard or **Pause**. In landscape, the mixer is beside Resume. In portrait, it sits below Resume.
+Tap the fretboard to freeze the song with your results still visible. Drag the notes right to rewind or left to move ahead.
+For a longer jump, use the timeline at the bottom. Releasing a drag leaves playback paused. Tap the fretboard again to
+play from that spot without a count-in. Replayed notes get graded again. The singing lane uses the same tap and drag gestures.
+
+Tap **Ⅱ Menu** at the top right or press Back to open the full pause menu. Choose **Review** to return to the frozen
+chart, or **Resume** for a count-in. In landscape, the mixer is beside Resume. In portrait, it sits below Resume.
 
 - **Backing** adjusts the band or your imported recording. It starts at 25% for songs without a saved level.
 - **My guitar** sends a live copy of the selected external input to USB or wired headphones. Play while paused to set it. It starts off for each new session and resets if the route changes. Detection gain only affects the analyzer.
@@ -121,7 +126,7 @@ On the fretboard, **H** means hammer-on, **P** means pull-off, and **P.M.** mean
 A slide points toward the destination fret. Bend amounts are in semitones. These are playing instructions.
 Mu grades pitch and timing without trying to verify your fingering.
 
-Tap the fretboard or press Back to pause. Use the timeline below the pause panel to jump to a note or drag
+Use the timeline below the pause panel to jump to a note or drag
 from either end to set a loop. The bar loop starts at the current bar and includes up to four bars, following meter
 and tempo changes. You can also choose a named section. Change speed from 40% to 150% in setup or during play.
 

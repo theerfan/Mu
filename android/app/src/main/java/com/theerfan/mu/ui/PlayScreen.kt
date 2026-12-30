@@ -11,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -103,6 +102,8 @@ import com.theerfan.mu.play.ProgressStore
 import com.theerfan.mu.play.Summary
 import com.theerfan.mu.play.feedback
 import com.theerfan.mu.play.points
+import com.theerfan.mu.play.reviewJudgement
+import com.theerfan.mu.play.reviewPosition
 import com.theerfan.mu.play.stars
 import com.theerfan.mu.play.summarize
 import com.theerfan.mu.song.Arrangements
@@ -124,7 +125,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Phase { SETUP, TUNING, PLAYING, PAUSED, RESULTS }
+private enum class Phase { SETUP, TUNING, PLAYING, REVIEW, PAUSED, RESULTS }
 
 /** Backing tracks start this long before song time 0, so a recording's intro can play during the count-in. */
 private const val BACKING_PREROLL_SEC = 4.0
@@ -184,7 +185,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     // Monitoring is opt-in for this song and connection only. Keep it live
     // while paused so the guitarist can set the level before resuming.
     val generation = AudioSession.generation
-    val inSong = phase == Phase.PLAYING || phase == Phase.PAUSED
+    val inSong = phase == Phase.PLAYING || phase == Phase.REVIEW || phase == Phase.PAUSED
     val canMonitor = ready && route.canMonitor && inSong
     var monitorVol by remember(generation, canMonitor) { mutableFloatStateOf(0f) }
     DisposableEffect(generation, canMonitor) {
@@ -225,9 +226,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     var segEnd by remember { mutableIntStateOf(0) }                   // exclusive end event index loaded into the scorer
     var loop by remember { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
     var practice by remember { mutableStateOf(false) }                // seeked, looped, or wait mode
-    var pauseRequested by remember { mutableStateOf(false) }
+    var pauseTarget by remember { mutableStateOf<Phase?>(null) }
     var seekTo by remember { mutableStateOf<Double?>(null) }          // a seek made while playing, applied when the run stops
-    var continueAfterSeek by remember { mutableStateOf(false) }       // that seek should keep playing, not open pause panel
     var restartAt by remember { mutableStateOf<Double?>(null) }       // tempo/reconnect changed while playing: resume here
     var pendingSpeed by remember { mutableStateOf<Float?>(null) }     // applied cleanly once current run exits
     var playJob by remember { mutableStateOf<Job?>(null) }
@@ -291,13 +291,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         pos = p100
         playJob = scope.launch {
             if (!ready) {
-                phase = if (phase == Phase.PLAYING) Phase.PAUSED else phase
+                if (phase == Phase.PLAYING || phase == Phase.REVIEW) phase = Phase.PAUSED
                 return@launch
             }
             if (!ensureBacking(useSpeed) || speed != previousSpeed || pos != p100) {
                 pendingSpeed = null
                 restartAt = null
-                phase = if (phase == Phase.PLAYING) Phase.PAUSED else phase
+                if (phase == Phase.PLAYING || phase == Phase.REVIEW) phase = Phase.PAUSED
                 return@launch
             }
             speed = useSpeed
@@ -312,24 +312,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val n0 = exp.counts.take(from).sum()
             val n1 = n0 + exp.counts.slice(from until to).sum()
             NativeAudio.loadSong(exp.times.copyOfRange(from, to), exp.counts.copyOfRange(from, to), exp.midis.copyOfRange(n0, n1))
-            if (fromOverride == null) {
-                // A rewind starts a fresh pass. Never pre-colour an upcoming
-                // target or let an old hit skip it in Wait mode.
-                last = null
-                val replayed = judged.keys.filter { it in from until to }
-                if (replayed.isNotEmpty()) {
-                    streak = 0
-                    extraCount = 0
-                    replayed.forEach { judged.remove(it) }
-                }
-            }
             segBase = from
             segEnd = to
             val clicks = Timing.clicksFrom(grid, sp, t0, countIn, clickThrough, curLoop?.endInclusive)
             countdown = clicks.countdown
             NativeAudio.setUserOffsetMs(store.effective(AudioSession.route))
             NativeAudio.setBackingGains(bandGain(), guideGain())
-            pauseRequested = false; seekTo = null; restartAt = null; pendingSpeed = null
+            pauseTarget = null; seekTo = null; restartAt = null; pendingSpeed = null
             waitingIndex = null; waitHint = null; skipRequested = false
             runStart = t0
             songTime = t0 - clicks.leadInSec
@@ -338,12 +327,23 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             // The scorer gets a short tail to evaluate the final attack. Silence the next bar during it.
             val muteAfter = curLoop?.let { it.endInclusive / sp } ?: -1.0
             if (NativeAudio.startPlay(clicks.times, clicks.accents, clicks.leadInSec - t0, .5f * clickVol, muteBefore, muteAfter)) {
+                if (fromOverride == null) {
+                    // A rewind starts a fresh pass. Never pre-colour an upcoming
+                    // target or let an old hit skip it in Wait mode.
+                    last = null
+                    val replayed = judged.keys.filter { it in from until to }
+                    if (replayed.isNotEmpty()) {
+                        streak = 0
+                        extraCount = 0
+                        replayed.forEach { judged.remove(it) }
+                    }
+                }
                 phase = Phase.PLAYING
                 runId++
             } else {
                 NativeAudio.stopAll()
                 backingError = "Playback failed. Check your audio connection and try again."
-                if (phase == Phase.PLAYING) phase = Phase.PAUSED
+                if (phase == Phase.PLAYING || phase == Phase.REVIEW) phase = Phase.PAUSED
             }
         }
     }
@@ -401,14 +401,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
     }
 
-    fun seek(practiceSec: Double) {
-        var p = (practiceSec * speed).coerceIn(0.0, grid.end)
-        loop?.let { p = p.coerceIn(it.start, it.endInclusive) }
+    fun seek(position: Double, delta: Double = 0.0) {
+        val p = reviewPosition(position, delta, speed, grid.end, loop)
+        if (phase != Phase.PLAYING && p == pos) return
         practice = true
         if (phase == Phase.PLAYING) {
             seekTo = p
-            continueAfterSeek = true
-            pauseRequested = true
+            pauseTarget = null
         } else {
             pos = p
             songTime = p / speed
@@ -418,6 +417,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     // Pause cleanly when app goes to background (`ready` drops to false) so audio lifecycle stays consistent.
     LaunchedEffect(ready) {
         if (!ready) { playJob?.cancel(); preparing = null; pendingSpeed = null; restartAt = null }
+        if (!ready && phase == Phase.REVIEW) phase = Phase.PAUSED
         if (!ready && phase == Phase.PLAYING) {
             val sp = speed.toDouble()
             pos = (maxOf(songTime, runStart) * sp).coerceIn(0.0, grid.end)
@@ -477,6 +477,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val g = guideGain()
             if (abs(g - sentGuide) > 0.01f) { NativeAudio.setBackingGains(bandGain(), g); sentGuide = g }
 
+            if (pauseTarget != null || seekTo != null) { outcome = "pause"; break }
             // Wait Mode: if the next unjudged event reaches the playhead without already being hit, pause and listen for it!
             if (waitMode) {
                 while (nextWaitIdx < endIdx && judged[nextWaitIdx]?.kind == Kind.HIT) {
@@ -508,7 +509,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                     var waitDoneOutcome: String? = null
                     while (true) {
                         withFrameNanos { }
-                        if (pauseRequested) { waitDoneOutcome = "pause"; break }
+                        if (pauseTarget != null || seekTo != null) { waitDoneOutcome = "pause"; break }
                         if (restartAt != null) { waitDoneOutcome = "tempo"; break }
                         if (skipRequested) {
                             skipRequested = false
@@ -553,7 +554,6 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             }
 
             outcome = when {
-                pauseRequested -> "pause"
                 restartAt != null -> "tempo"
                 loopEnd != null && songTime > loopEnd + 0.45 -> "loop"
                 songTime > end -> "end"
@@ -573,6 +573,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
 
         // The last Wait target has no scrolling tail to show its result.
         if (handedToWait && (outcome == "end" || outcome == "loop")) delay(700)
+        if (pauseTarget != null || seekTo != null) outcome = "pause"
         when (outcome) {
             "end" -> finishRun(completed = true)
             "wait_resume" -> {
@@ -609,30 +610,42 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 playFrom(targetPos, countIn = shortCount(targetPos), useSpeed = targetSpeed)
             }
             else -> {
-                val cont = continueAfterSeek
-                continueAfterSeek = false
-                pos = seekTo ?: (maxOf(songTime, runStart) * sp).coerceIn(0.0, grid.end)
+                val destination = pauseTarget ?: Phase.PAUSED
+                val jump = seekTo
+                pos = jump ?: reviewPosition(maxOf(songTime, runStart) * sp, 0.0, speed, grid.end, loop)
                 songTime = pos / speed
                 seekTo = null
-                if (cont) playFrom(pos, countIn = 1) else phase = Phase.PAUSED
+                pauseTarget = null
+                restartAt = null
+                pendingSpeed = null
+                if (jump != null) playFrom(pos, countIn = 1) else phase = destination
             }
         }
     }
 
-    fun pausePlaying() {
-        if (phase != Phase.PLAYING) return
-        if (preparing == null) {
-            pauseRequested = true
-        } else {
-            // The old run has stopped and no frame loop is listening for a pause yet.
+    // Only the running scorer drains its in-flight judgements. Switching between
+    // the menu and the frozen fretboard must never finish or start a second run.
+    fun pausePlaying(destination: Phase) {
+        if (preparing != null) {
             playJob?.cancel()
             preparing = null
             restartAt = null
             pendingSpeed = null
-            phase = Phase.PAUSED
+        } else if (phase == Phase.PLAYING) {
+            seekTo = null
+            pauseTarget = destination
+            return
+        }
+        phase = destination
+    }
+
+    fun resume() {
+        if (preparing == null) {
+            if (phase == Phase.REVIEW) playFrom(pos, countIn = 0) else playFrom(pos)
         }
     }
-    BackHandler(enabled = phase == Phase.PLAYING) { pausePlaying() }
+
+    BackHandler(enabled = phase == Phase.PLAYING || phase == Phase.REVIEW) { pausePlaying(Phase.PAUSED) }
     BackHandler(enabled = phase == Phase.PAUSED) {
         if (judged.isEmpty()) {
             playJob?.cancel()
@@ -682,10 +695,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 }
             }
         }
-        Phase.PLAYING, Phase.PAUSED -> {
+        Phase.PLAYING, Phase.REVIEW, Phase.PAUSED -> {
             KeepScreenOn()
-            val paused = phase == Phase.PAUSED
+            val reviewing = phase == Phase.REVIEW
+            val paused = phase != Phase.PLAYING
             val shown = if (paused) pos / speed else songTime
+            val result = if (reviewing) reviewJudgement(times, shown, judged) else last
+            val reviewTap = { if (reviewing) resume() else pausePlaying(Phase.REVIEW) }
             // Deduplicated live HUD score & mistakes so looping never inflates numbers
             val liveScore by remember { derivedStateOf { judged.values.sumOf { points(it) } } }
             val liveMistakes by remember {
@@ -694,6 +710,9 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             val nowMs = System.currentTimeMillis()
             val activeToast = statusToast?.takeIf { nowMs < statusToastUntilMs }
             val liveBanner: Pair<String, Color>? = when {
+                reviewing -> result?.takeIf { it.kind == Kind.WRONG || it.kind == Kind.PARTIAL }?.let {
+                    feedback(it, song.events.getOrNull(it.index)?.notes?.map { note -> note.midi }) to judgementColor(it)
+                }
                 focus != null && shown * speed < focus!!.start -> "Lead-in · ${focus!!.label} next" to MuColors.cyan
                 focus != null && shown * speed >= focus!!.end -> "Play through · score complete" to MuColors.primary
                 activeToast != null -> activeToast
@@ -707,13 +726,14 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             Playing(
                 song = song, speed = pendingSpeed ?: speed, onSpeed = { changeSpeed(it) },
                 songTime = shown, runStart = runStart, countdown = countdown, paused = paused, preparing = preparing,
+                reviewing = reviewing, bar = Timing.firstAtOrAfter(grid.bars, pos + .0005),
                 score = liveScore, streak = streak, mistakes = liveMistakes, struggle = struggle,
                 waitMode = waitMode, isWaiting = waitingIndex != null, onSkipWait = { skipRequested = true },
                 liveFeedback = liveBanner,
-                onPause = ::pausePlaying, onResume = { playFrom(pos) },
+                onMenu = { pausePlaying(Phase.PAUSED) }, onTransport = if (paused) ::resume else reviewTap,
                 minimap = {
                     ScrubMinimap(song, times, shown, grid.end / speed, judged, loop?.let { l -> l.start / speed..l.endInclusive / speed },
-                        onSeek = { seek(it) },
+                        reviewing = reviewing, onSeek = { seek(it * speed) },
                         onLoop = { l ->
                             focus = null
                             loop = l?.let { it.start * speed..it.endInclusive * speed }
@@ -726,7 +746,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         onCommit = {
                             if (phase != Phase.PLAYING) return@ScrubMinimap
                             val here = loop?.let { songTime.coerceIn(it.start / speed, it.endInclusive / speed) } ?: songTime
-                            seek(here)
+                            seek(here * speed)
                         },
                         modifier = it)
                 },
@@ -773,13 +793,18 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                                 }, color = MuColors.textDim, fontSize = 13.sp, lineHeight = 17.sp)
                             }
                         },
-                        onResume = { playFrom(pos) },
+                        onResume = ::resume, onReview = { pausePlaying(Phase.REVIEW) },
                         onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
                         onFinish = if (judged.isEmpty()) null else ({ finishRun(completed = false) }), onQuit = onBack, preparing = preparing, audioError = error ?: backingError,
                     )
                 },
             ) {
-                Highway(song, speed.toDouble(), times, beats, grid, shown, judged, it, waitingIndex = waitingIndex, latest = last.takeUnless { paused })
+                Highway(song, speed.toDouble(), times, beats, grid, shown, judged, it,
+                    waitingIndex = waitingIndex, latest = result,
+                    onTap = if (reviewing && preparing != null) null else reviewTap,
+                    onScrubBy = if (reviewing && preparing == null) { delta ->
+                        seek(pos, delta)
+                    } else null)
             }
         }
         Phase.RESULTS -> MuScreen {
@@ -1128,7 +1153,7 @@ private fun Playing(
     score: Int, streak: Int, mistakes: Int, struggle: Float,
     waitMode: Boolean, isWaiting: Boolean, onSkipWait: () -> Unit,
     liveFeedback: Pair<String, Color>?,
-    onPause: () -> Unit, onResume: () -> Unit, minimap: @Composable (Modifier) -> Unit, pausePanel: @Composable () -> Unit,
+    reviewing: Boolean, bar: Int, onMenu: () -> Unit, onTransport: () -> Unit, minimap: @Composable (Modifier) -> Unit, pausePanel: @Composable () -> Unit,
     highway: @Composable (Modifier) -> Unit,
 ) {
     val safe = WindowInsets.safeDrawing
@@ -1136,14 +1161,12 @@ private fun Playing(
         StageBackground(streak, struggle, Modifier.matchParentSize())
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().weight(1f)) stage@{
-                if (paused) {
+                if (paused && !reviewing) {
                     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                         .padding(vertical = 4.dp), contentAlignment = Alignment.Center) { pausePanel() }
                     return@stage
                 }
-                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onPause() } }) {
-                    highway(Modifier.fillMaxSize())
-                }
+                highway(Modifier.fillMaxSize())
                 if (preparing != null) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 3.dp)
@@ -1154,10 +1177,21 @@ private fun Playing(
                 BoxWithConstraints(Modifier.fillMaxWidth()
                     .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    val stacked = maxWidth < 570.dp
-                    val showWait = waitMode && (maxWidth > 395.dp || song.capo == 0)
-                    val fullSlider = maxWidth >= 756.dp
-                    val showTempo = fullSlider || maxWidth >= 640.dp || (stacked && maxWidth >= 370.dp && song.capo == 0)
+                    if (reviewing) {
+                        val compact = maxWidth < 540.dp
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            ReviewHeader(songTime * speed, song.endTime, onMenu, compact, bar)
+                            if (liveFeedback != null) Text(liveFeedback.first, color = liveFeedback.second,
+                                fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        return@BoxWithConstraints
+                    }
+                    val stacked = maxWidth < 585.dp
+                    val showWait = waitMode && maxWidth >= (if (song.capo == 0) 354.dp else 450.dp)
+                    val showSpeed = maxWidth >= 354.dp || song.capo == 0
+                    val compactMenu = maxWidth < 795.dp
+                    val fullSlider = maxWidth >= 870.dp
+                    val showTempo = maxWidth >= 740.dp || (stacked && maxWidth >= 422.dp && song.capo == 0)
                     val prompt = @Composable {
                         if (preparing == null && !isWaiting && songTime < runStart && countdown != null) {
                             CountIn(countdown, songTime)
@@ -1175,8 +1209,9 @@ private fun Playing(
                                 if (!stacked) prompt()
                             }
                             if (showTempo) TempoSlider(speed, onSpeed, compact = !fullSlider)
-                            else Text("${(speed * 100).roundToInt()}%", color = MuColors.textDim, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            else if (showSpeed) Text("${(speed * 100).roundToInt()}%", color = MuColors.textDim, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             ScoreReadout(score, mistakes)
+                            PauseMenuButton(onMenu, compact = compactMenu)
                         }
                         if (stacked) Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) { prompt() }
                     }
@@ -1189,10 +1224,10 @@ private fun Playing(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !paused || preparing == null,
-                    onClickLabel = if (paused) "Resume" else "Pause", onClick = if (paused) onResume else onPause),
+                    onClickLabel = if (paused) "Resume" else "Pause to review", onClick = onTransport),
                     contentAlignment = Alignment.Center) {
                     if (paused) Icon(Icons.Filled.PlayArrow, "Resume", tint = MuColors.primary)
-                    else PauseGlyph(Modifier.size(18.dp), Color.White)
+                    else Text(clock(songTime * speed), color = MuColors.textDim, fontSize = 12.sp, maxLines = 1)
                 }
                 minimap(Modifier.weight(1f).height(40.dp))
             }

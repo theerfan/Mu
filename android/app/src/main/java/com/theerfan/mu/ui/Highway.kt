@@ -23,6 +23,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -137,6 +138,7 @@ const val HIGHWAY_LOOKAHEAD_SEC = 2.2f
 fun Highway(
     song: Song, speed: Double, times: DoubleArray, beatTimes: DoubleArray, grid: Timing.Grid, songTime: Double,
     judged: Map<Int, Judgement>, modifier: Modifier = Modifier, waitingIndex: Int? = null, latest: Judgement? = null, preview: Boolean = false,
+    onTap: (() -> Unit)? = null, onScrubBy: ((Double) -> Unit)? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val resultText = remember(song, latest, measurer) {
@@ -184,7 +186,12 @@ fun Highway(
         val gaps = times.toList().zipWithNext { a, b -> b - a }.filter { it > 0.03 }.sorted()
         if (gaps.isEmpty()) 1.0 else gaps[(gaps.size * 0.15).toInt().coerceAtMost(gaps.size - 1)]
     }
-    Canvas(modifier.semantics {
+    fun Density.playhead(width: Float) = maxOf(width * .32f, 60.dp.toPx())
+    fun Density.scrollScale(width: Float) = maxOf(
+        ((width - playhead(width)) / HIGHWAY_LOOKAHEAD_SEC).coerceIn(140.dp.toPx(), 300.dp.toPx()),
+        (34.dp.toPx() / denseGap).toFloat(),
+    ).coerceAtMost(520.dp.toPx())
+    Canvas(modifier.chartGestures(onTap, onScrubBy) { scrollScale(it) }.semantics {
         if (resultText != null) {
             contentDescription = resultText.layoutInput.text.text
             liveRegion = LiveRegionMode.Polite
@@ -211,11 +218,8 @@ fun Highway(
             return boardTop + inset + (c - 1) * spacing + spacing / 2f
         }
         val gutterW = 28.dp.toPx()
-        val nowU = maxOf(w * 0.32f, gutterW + 32.dp.toPx())
-        val pps = maxOf(
-            ((w - nowU) / HIGHWAY_LOOKAHEAD_SEC).coerceIn(140.dp.toPx(), 300.dp.toPx()),
-            (34.dp.toPx() / denseGap).toFloat(),
-        ).coerceAtMost(520.dp.toPx())
+        val nowU = playhead(w)
+        val pps = scrollScale(w)
         fun u(t: Double) = nowU + ((t - songTime) * pps).toFloat()
         val tMin = songTime - nowU / pps - 0.6
         val tMax = songTime + (w - nowU) / pps + 0.6

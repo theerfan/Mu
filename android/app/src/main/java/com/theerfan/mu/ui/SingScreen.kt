@@ -9,9 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -66,7 +66,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +78,7 @@ import com.theerfan.mu.audio.CalibrationStore
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.play.Notes
 import com.theerfan.mu.play.ProgressStore
+import com.theerfan.mu.play.reviewPosition
 import com.theerfan.mu.play.Summary
 import com.theerfan.mu.sing.CoachingTip
 import com.theerfan.mu.sing.VocalCoach
@@ -100,7 +100,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private enum class SingPhase { SETUP, SINGING, PAUSED, RESULTS }
+private enum class SingPhase { SETUP, SINGING, REVIEW, PAUSED, RESULTS }
 
 private const val VOCAL_PREROLL_SEC = 3.0
 
@@ -155,7 +155,8 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
     var pos by remember { mutableDoubleStateOf(0.0) }
     var runStart by remember { mutableDoubleStateOf(0.0) }
     var runId by remember { mutableIntStateOf(0) }
-    var pauseRequested by remember { mutableStateOf(false) }
+    var pauseTarget by remember { mutableStateOf<SingPhase?>(null) }
+    var scrubbed by remember { mutableStateOf(false) }
     var waitingIndex by remember { mutableStateOf<Int?>(null) }
     var skipWaitRequested by remember { mutableStateOf(false) }
     var renderedKey by remember { mutableStateOf<List<Any?>?>(null) }
@@ -197,12 +198,12 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         playJob?.cancel()
         playJob = scope.launch {
             if (!ready) {
-                phase = if (phase == SingPhase.SINGING) SingPhase.PAUSED else phase
+                if (phase == SingPhase.SINGING || phase == SingPhase.REVIEW) phase = SingPhase.PAUSED
                 return@launch
             }
             if (!ensureAudio(useSpeed)) {
                 android.widget.Toast.makeText(context, "Could not prepare audio at this speed", android.widget.Toast.LENGTH_LONG).show()
-                if (phase == SingPhase.SINGING) phase = SingPhase.PAUSED
+                if (phase == SingPhase.SINGING || phase == SingPhase.REVIEW) phase = SingPhase.PAUSED
                 return@launch
             }
             speed = useSpeed
@@ -214,19 +215,26 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             val leadIn = if (countInBeats > 0) countInBeats * beatSec + 0.35 else 0.05
             NativeAudio.setUserOffsetMs(calStore.effective(AudioSession.route))
             NativeAudio.setBackingGains(bandVol, guideVol)
-            pauseRequested = false
+            pauseTarget = null
             waitingIndex = null
             skipWaitRequested = false
             runStart = t0
             songTime = t0 - leadIn
             val muteBefore = if (t0 <= 0.05) -VOCAL_PREROLL_SEC else t0 - 0.02
             if (NativeAudio.startVocal(clickTimes, accents, leadIn - t0, clickVol * .5f, muteBefore, withBacking = true)) {
+                // Leave the recorded trace intact throughout review. Replace the
+                // replayed tail only once the new take has actually started.
+                if (scrubbed && phase != SingPhase.SINGING) {
+                    val kept = recordedFrames.filter { it.songTime < t0 }
+                    recordedFrames.clear()
+                    recordedFrames.addAll(kept)
+                }
                 phase = SingPhase.SINGING
                 runId++
             } else {
                 NativeAudio.stopAll()
                 android.widget.Toast.makeText(context, "Playback failed. Check your audio connection.", android.widget.Toast.LENGTH_LONG).show()
-                if (phase == SingPhase.SINGING) phase = SingPhase.PAUSED
+                if (phase == SingPhase.SINGING || phase == SingPhase.REVIEW) phase = SingPhase.PAUSED
             }
         }
     }
@@ -247,12 +255,13 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             score = res.scorePct * maxOf(1, res.notesTotal), maxScore = 100 * maxOf(1, res.notesTotal),
             bestStreak = res.notesHit, timing = null, chordHits = 0, chordTotal = 0,
         )
-        newBest = progress.record(exercise.id, scoreSummary)
+        newBest = !scrubbed && progress.record(exercise.id, scoreSummary)
         phase = SingPhase.RESULTS
     }
 
     LaunchedEffect(ready) {
         if (!ready) { playJob?.cancel(); preparing = null }
+        if (!ready && phase == SingPhase.REVIEW) phase = SingPhase.PAUSED
         if (!ready && phase == SingPhase.SINGING) {
             pos = (maxOf(songTime, runStart) * speed).coerceIn(0.0, exercise.endTime)
             waitingIndex = null
@@ -283,6 +292,8 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 if (recordedFrames.size > 20_000) recordedFrames.subList(0, recordedFrames.size - 20_000).clear()
             }
 
+            if (pauseTarget != null) { outcome = "pause"; break }
+
             // Vocal Wait Mode: pause at each singable note until the singer matches and holds it cleanly for ~0.28s
             if (waitMode && nextWaitIdx < exercise.notes.size) {
                 while (nextWaitIdx < exercise.notes.size && exercise.notes[nextWaitIdx].listenOnly) nextWaitIdx++
@@ -308,7 +319,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                             var waitOutcome: String? = null
                             while (true) {
                                 withFrameNanos { }
-                                if (pauseRequested) { waitOutcome = "pause"; break }
+                                if (pauseTarget != null) { waitOutcome = "pause"; break }
                                 if (skipWaitRequested) { skipWaitRequested = false; waitOutcome = "resume"; break }
                                 val wn = NativeAudio.pollVocal(pollBuf)
                                 if (wn > 0) {
@@ -343,7 +354,6 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             }
 
             outcome = when {
-                pauseRequested -> "pause"
                 songTime > end -> "end"
                 else -> continue
             }
@@ -355,11 +365,21 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
         else {
             pos = (maxOf(songTime, runStart) * sp).coerceIn(0.0, exercise.endTime)
             songTime = pos / speed
-            phase = SingPhase.PAUSED
+            phase = pauseTarget ?: SingPhase.PAUSED
+            pauseTarget = null
         }
     }
 
-    BackHandler(enabled = phase == SingPhase.SINGING) { pauseRequested = true }
+    fun pause(destination: SingPhase) {
+        if (phase == SingPhase.SINGING && preparing == null) {
+            pauseTarget = destination
+        } else {
+            playJob?.cancel()
+            preparing = null
+            phase = destination
+        }
+    }
+    BackHandler(enabled = phase == SingPhase.SINGING || phase == SingPhase.REVIEW) { pause(SingPhase.PAUSED) }
     BackHandler(enabled = phase == SingPhase.PAUSED) { finishAndCoach() }
 
     when (phase) {
@@ -389,6 +409,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 onRangeFinder = onRangeFinder,
                 onStart = {
                     recordedFrames.clear()
+                    scrubbed = false
                     summary = null
                     pos = 0.0
                     startFrom(0.0, countInBeats = 4)
@@ -396,9 +417,10 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 onBack = onBack,
             )
         }
-        SingPhase.SINGING, SingPhase.PAUSED -> {
+        SingPhase.SINGING, SingPhase.REVIEW, SingPhase.PAUSED -> {
             KeepScreenOn()
-            val paused = phase == SingPhase.PAUSED
+            val reviewing = phase == SingPhase.REVIEW
+            val paused = phase != SingPhase.SINGING
             val shown = if (paused) pos / speed else songTime
             val activeNote = exercise.notes.firstOrNull { n ->
                 val nt = n.t / speed; val nd = n.dur / speed
@@ -409,19 +431,27 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
             val safe = WindowInsets.safeDrawing
 
             Box(Modifier.fillMaxSize().background(Color(0xFF0F1218))) {
-                Box(Modifier.fillMaxSize().pointerInput(paused) { if (!paused) detectTapGestures { pauseRequested = true } }) {
-                    PitchLane(
-                        notes = exercise.notes,
-                        speed = speed.toDouble(),
-                        songTime = shown,
-                        frames = recordedFrames,
-                        minMidi = exercise.minMidi,
-                        maxMidi = exercise.maxMidi,
-                        octaveFlexible = octaveFlexible,
-                        waitingIndex = waitingIndex,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                PitchLane(
+                    notes = exercise.notes,
+                    speed = speed.toDouble(),
+                    songTime = shown,
+                    frames = recordedFrames,
+                    minMidi = exercise.minMidi,
+                    maxMidi = exercise.maxMidi,
+                    octaveFlexible = octaveFlexible,
+                    waitingIndex = waitingIndex,
+                    modifier = Modifier.fillMaxSize(),
+                    onTap = when {
+                        !paused -> ({ pause(SingPhase.REVIEW) })
+                        reviewing && preparing == null -> ({ startFrom(pos, countInBeats = 0) })
+                        else -> null
+                    },
+                    onScrubBy = if (reviewing && preparing == null) { delta ->
+                        val next = reviewPosition(pos, delta, speed, exercise.endTime)
+                        if (next != pos) scrubbed = true
+                        pos = next
+                    } else null,
+                )
 
                 // Count-in overlay
                 if (!paused && preparing == null && waitingIndex == null && shown < runStart) {
@@ -433,7 +463,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                 }
 
                 // Preparing overlay
-                if (preparing != null && !paused) {
+                if (preparing != null && (!paused || reviewing)) {
                     Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 3.dp)
@@ -443,62 +473,66 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                     }
                 }
 
-                // Top HUD bar
-                Row(
-                    Modifier.fillMaxWidth()
-                        .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xCC1B202C)).clickable { pauseRequested = true }, contentAlignment = Alignment.Center) {
-                        PauseGlyph(Modifier.size(16.dp), Color.White)
+                val toolbar = Modifier.fillMaxWidth()
+                    .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                if (reviewing) {
+                    BoxWithConstraints(toolbar) {
+                        ReviewHeader(shown, exercise.endTime / speed, { pause(SingPhase.PAUSED) }, compact = maxWidth < 540.dp)
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(exercise.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${Notes.midiName(exercise.minMidi)}–${Notes.midiName(exercise.maxMidi)} · ${(speed * 100).roundToInt()}%", color = MuColors.textDim, fontSize = 11.sp)
-                    }
-                    Spacer(Modifier.weight(1f))
+                } else if (!paused) BoxWithConstraints(toolbar) {
+                    val wide = maxWidth >= 680.dp
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (wide) Column(Modifier.weight(1f)) {
+                            Text(exercise.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${Notes.midiName(exercise.minMidi)}–${Notes.midiName(exercise.maxMidi)} · ${(speed * 100).roundToInt()}%", color = MuColors.textDim, fontSize = 11.sp)
+                        }
 
-                    // Live Vocal Coach Pill
-                    val pillColor = when {
-                        activeNote?.listenOnly == true -> MuColors.accent
-                        cue.inTune -> MuColors.perfect
-                        cue.close -> MuColors.ok
-                        cue.direction != 0 -> MuColors.wrong
-                        else -> MuColors.cyan
-                    }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(Color(0xEE141822))
-                            .border(1.5.dp, pillColor.copy(alpha = 0.85f), RoundedCornerShape(50))
-                            .padding(horizontal = 16.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(pillColor))
-                        Spacer(Modifier.width(8.dp))
-                        Text(cue.text, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                    }
+                        // Live Vocal Coach Pill
+                        val pillColor = when {
+                            activeNote?.listenOnly == true -> MuColors.accent
+                            cue.inTune -> MuColors.perfect
+                            cue.close -> MuColors.ok
+                            cue.direction != 0 -> MuColors.wrong
+                            else -> MuColors.cyan
+                        }
+                        Row(
+                            Modifier.weight(1f).clip(RoundedCornerShape(50))
+                                .background(Color(0xEE141822))
+                                .border(1.5.dp, pillColor.copy(alpha = 0.85f), RoundedCornerShape(50))
+                                .padding(horizontal = 16.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(pillColor))
+                            Spacer(Modifier.width(8.dp))
+                            Text(cue.text, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
 
-                    if (waitingIndex != null && activeNote != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier.clip(RoundedCornerShape(50)).background(MuColors.accent).clickable {
-                                NativeAudio.playTone(Notes.midiToHz(activeNote.midi.toDouble()).toFloat(), 0.8f, 0.4f)
-                            }.padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) { Text("HEAR", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            Modifier.clip(RoundedCornerShape(50)).background(Color(0xCC2A3040)).clickable { skipWaitRequested = true }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) { Text("SKIP", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                        if (waitingIndex != null && activeNote != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(MuColors.accent).clickable {
+                                    NativeAudio.playTone(Notes.midiToHz(activeNote.midi.toDouble()).toFloat(), 0.8f, 0.4f)
+                                }.padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) { Text("HEAR", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color(0xCC2A3040)).clickable { skipWaitRequested = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) { Text("SKIP", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
+                        }
+                        if (wide) {
+                            Spacer(Modifier.width(12.dp))
+                            Text("${clock(shown)} / ${clock(exercise.endTime / speed)}", color = MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        PauseMenuButton({ pause(SingPhase.PAUSED) }, compact = !wide)
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text("${clock(shown)} / ${clock(exercise.endTime / speed)}", color = MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
 
                 // Pause Overlay
-                if (paused) {
+                if (phase == SingPhase.PAUSED) {
                     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).padding(16.dp), contentAlignment = Alignment.Center) {
                         Column(
                             Modifier.widthIn(max = 460.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xF512151C))
@@ -508,7 +542,9 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                             if (error != null) Banner(error, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("PAUSED", style = OverlineStyle)
+                                    Text("Review", color = MuColors.cyan, fontWeight = FontWeight.Bold, modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp)).background(MuColors.surfaceHi)
+                                        .clickable { pause(SingPhase.REVIEW) }.padding(horizontal = 14.dp, vertical = 9.dp))
                                     Text(exercise.title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
                                 }
                                 ChunkyButton("Resume", { startFrom(pos, countInBeats = 2) }, Modifier.width(150.dp), icon = Icons.Filled.PlayArrow, height = 50.dp)
@@ -528,7 +564,7 @@ private fun SingContent(baseExercise: VocalExercise, onBack: () -> Unit, onRange
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(Modifier.clip(RoundedCornerShape(12.dp)).background(MuColors.surfaceHi).clickable {
-                                    recordedFrames.clear(); pos = 0.0; startFrom(0.0, countInBeats = 4)
+                                    recordedFrames.clear(); scrubbed = false; pos = 0.0; startFrom(0.0, countInBeats = 4)
                                 }.padding(horizontal = 14.dp, vertical = 10.dp)) { Text("RESTART", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                                 Box(Modifier.clip(RoundedCornerShape(12.dp)).background(MuColors.surfaceHi).clickable { finishAndCoach() }
                                     .padding(horizontal = 14.dp, vertical = 10.dp)) { Text("COACH REPORT", color = MuColors.cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp) }

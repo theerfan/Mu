@@ -17,6 +17,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.theerfan.mu.play.Notes
@@ -56,6 +57,8 @@ fun PitchLane(
     octaveFlexible: Boolean,
     modifier: Modifier = Modifier,
     waitingIndex: Int? = null,
+    onTap: (() -> Unit)? = null,
+    onScrubBy: ((Double) -> Unit)? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val lo = minMidi - 2
@@ -72,15 +75,17 @@ fun PitchLane(
         notes.map { n -> n.lyric.ifEmpty { Notes.midiName(n.midi) } }.distinct().associateWith { measurer.measure(it, style) }
     }
 
-    Canvas(modifier) {
+    fun Density.playhead(width: Float) = maxOf(width * .30f, 80.dp.toPx())
+    fun Density.scrollScale(width: Float) = ((width - playhead(width)) / 3.2f).coerceIn(110.dp.toPx(), 240.dp.toPx())
+    Canvas(modifier.chartGestures(onTap, onScrubBy) { scrollScale(it) }) {
         val w = size.width
         val h = size.height
         val topPad = 60.dp.toPx().coerceAtMost(h * 0.22f)
         val botPad = 10.dp.toPx()
         val laneH = (h - topPad - botPad).coerceAtLeast(40f)
         val gutterW = 44.dp.toPx()
-        val nowX = maxOf(w * 0.30f, gutterW + 36.dp.toPx())
-        val pps = ((w - nowX) / 3.2f).coerceIn(110.dp.toPx(), 240.dp.toPx())
+        val nowX = playhead(w)
+        val pps = scrollScale(w)
         val spanSemi = (hi - lo).coerceAtLeast(8).toFloat()
         val rowH = laneH / (spanSemi + 1f)
 
@@ -117,6 +122,10 @@ fun PitchLane(
             return null
         }
 
+        val reviewing = onScrubBy != null
+        val latest = if (reviewing) frames.lastOrNull { it.songTime <= songTime && it.songTime >= songTime - .15 }
+            else frames.lastOrNull()
+
         // Target vocal bars
         clipRect(gutterW, topPad, w, h - botPad) {
             val barH = (rowH * 0.82f).coerceIn(14.dp.toPx(), 34.dp.toPx())
@@ -133,7 +142,6 @@ fun PitchLane(
                 val isActive = songTime >= nt && songTime <= nt + nd
 
                 // Check if currently singing this note in tune
-                val latest = frames.lastOrNull()
                 val singingInTune = isActive && !n.listenOnly && latest != null && latest.voiced &&
                     abs(VocalCoach.signedCentsError(latest.midi, n.midi, octaveFlexible)) <= VocalCoach.IN_TUNE_CENTS
 
@@ -170,8 +178,9 @@ fun PitchLane(
             var prevX = Float.NaN
             var prevY = Float.NaN
             var prevT = -1e9
+            val traceEnd = if (reviewing) tMax else songTime + .15
             for (f in frames) {
-                if (f.songTime < tMin - 0.1 || f.songTime > songTime + 0.15) continue
+                if (f.songTime < tMin - 0.1 || f.songTime > traceEnd) continue
                 if (!f.voiced || f.midi <= 0f) {
                     prevX = Float.NaN
                     continue
@@ -220,7 +229,6 @@ fun PitchLane(
         drawLine(headColor.copy(alpha = 0.92f), Offset(nowX, topPad), Offset(nowX, h - botPad), 2.8.dp.toPx(), StrokeCap.Round)
 
         // Glowing live voice cursor right on the playhead
-        val latest = frames.lastOrNull()
         if (latest != null && latest.voiced && latest.midi > 0f && abs(songTime - latest.songTime) < 0.25) {
             val target = activeNoteAt(songTime)
             var displayMidi = latest.midi

@@ -45,9 +45,10 @@
         <button id="zoomOut" title="Zoom out" aria-label="Zoom out" data-icon="minus"></button>
         <button id="zoomIn" title="Zoom in" aria-label="Zoom in" data-icon="plus"></button>
         <button id="full" title="Full screen" aria-label="Full screen" data-icon="expand"></button>
+        <button id="pauseMenu" title="Pause menu" aria-label="Pause menu" data-icon="pause"></button>
       </div>
     </div>
-    <div class="stage"><canvas id="chart" aria-label="Scrolling chart. Select a note to seek and hear it."></canvas></div>
+    <div class="stage"><canvas id="chart" aria-label="Scrolling chart. Tap during playback to pause, drag to review, then tap to resume."></canvas></div>
     <div class="timeline">
       <time id="elapsed">0:00</time>
       <div class="rail"><div id="ticks"></div><input type="range" id="seek" min="0" step="0.001" value="0" aria-label="Song position"></div>
@@ -175,7 +176,8 @@
   <h2>Practice tips</h2>
   <p>Open the song title to change tracks. Drop a file anywhere to add a song for this session. Everything stays in this tab.</p>
   <p>Drop a recording to loop and slow it down by ear. To sync it with a chart, open the chart first, then attach the audio in settings.</p>
-  <p>Play when a number meets the green line. The top string is the highest. Select a note to hear it. A zero means an open string.</p>
+  <p>Play when a number meets the green line. The top string is the highest. A zero means an open string. Before playing, select a note to hear it.</p>
+  <p>Tap the moving chart to pause. Drag right to rewind or left to move ahead. Tap again to resume. The pause button above the chart opens the mixer.</p>
   <p>Use the mic for live feedback. Wait mode advances one target at a time. Use headphones so the guide can’t trigger a match.</p>
   <p>Singing follows the highest note in each event. Set the vocal key in settings. The blue line shows your voice.</p>
   <p>Loop the current section in one click, or press L to choose bars or exact times. Space toggles playback. The arrow keys step between notes.</p>

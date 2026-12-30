@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -85,7 +84,7 @@ fun clock(sec: Double): String { val s = sec.coerceAtLeast(0.0).toInt(); return 
 fun ScrubMinimap(
     song: Song, times: DoubleArray, songTime: Double, endTime: Double, judged: Map<Int, Judgement>, loop: ClosedFloatingPointRange<Double>?,
     onSeek: (Double) -> Unit, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit, modifier: Modifier = Modifier,
-    onCommit: () -> Unit = {},
+    onCommit: () -> Unit = {}, reviewing: Boolean = false,
 ) {
     val seek by rememberUpdatedState(onSeek); val setLoop by rememberUpdatedState(onLoop)
     val commit by rememberUpdatedState(onCommit)
@@ -103,12 +102,13 @@ fun ScrubMinimap(
                     seek(minimapTime(o.x, w, h, end))
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(reviewing) {
                 detectDragGestures(
                     onDragStart = { o ->
                         val w = size.width.toFloat(); val h = size.height.toFloat()
-                        dragging = handleAt(o.x, curLoop, w, h, end)
-                        if (dragging == 0) dragTime = minimapTime(o.x, w, h, end)
+                        // During review the entire timeline scrubs, even at a loop boundary.
+                        dragging = if (reviewing) 0 else handleAt(o.x, curLoop, w, h, end)
+                        if (dragging == 0 && !reviewing) dragTime = minimapTime(o.x, w, h, end)
                     },
                     onDrag = { change, _ ->
                         val w = size.width.toFloat(); val h = size.height.toFloat()
@@ -118,7 +118,7 @@ fun ScrubMinimap(
                         when (dragging) {
                             1 -> setLoop(rangeOrWhole(minOf(t, span.endInclusive - minGap), span.endInclusive, end))
                             2 -> setLoop(rangeOrWhole(span.start, maxOf(t, span.start + minGap), end))
-                            else -> dragTime = t
+                            else -> if (reviewing) seek(t) else dragTime = t
                         }
                     },
                     onDragEnd = {
@@ -144,7 +144,7 @@ fun ScrubMinimap(
                     if (x1 < w) drawRect(Color.Black.copy(alpha = 0.58f), Offset(x1, 0f), Size(w - x1, h))
                 }
                 val knob = h * 0.44f
-                for (x in listOf(x0, x1)) {
+                if (!reviewing) for (x in listOf(x0, x1)) {
                     drawCircle(Color.Black.copy(alpha = 0.35f), knob, Offset(x, h / 2f + 1.2.dp.toPx()))
                     drawCircle(Color.White, knob, Offset(x, h / 2f))
                     drawCircle(MuColors.primary, knob * 0.42f, Offset(x, h / 2f))
@@ -225,7 +225,7 @@ fun PausePanel(
     waitMode: Boolean, onWaitMode: (Boolean) -> Unit,
     autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
-    onResume: () -> Unit, onRestart: () -> Unit, onFinish: (() -> Unit)?, onQuit: () -> Unit, preparing: String?, audioError: String?,
+    onResume: () -> Unit, onReview: () -> Unit, onRestart: () -> Unit, onFinish: (() -> Unit)?, onQuit: () -> Unit, preparing: String?, audioError: String?,
     mix: @Composable () -> Unit, modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.widthIn(max = 1000.dp).fillMaxWidth()) {
@@ -315,10 +315,11 @@ fun PausePanel(
                     "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to resize it.",
                     color = MuColors.textMuted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextAction("Restart", Icons.Filled.Refresh, onRestart)
-                    if (onFinish != null) TextAction("Results", null, onFinish)
+                    TextAction("Review", onReview, MuColors.cyan)
+                    TextAction("Restart", onRestart)
+                    if (onFinish != null) TextAction("Results", onFinish)
                     Spacer(Modifier.weight(1f))
-                    TextAction("Quit", null, onQuit, MuColors.wrong)
+                    TextAction("Quit", onQuit, MuColors.wrong)
                 }
             }
             if (wide) Column(Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(14.dp)) {
@@ -344,11 +345,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TextAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, onClick: () -> Unit, color: Color = MuColors.textDim) {
-    Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) { androidx.compose.material3.Icon(icon, null, tint = color, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)) }
-        Text(label, color = color, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-    }
+private fun TextAction(label: String, onClick: () -> Unit, color: Color = MuColors.textDim) {
+    Text(label, color = color, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 10.dp))
 }
 
 /** A quiet backdrop keeps the string colours readable. Warm the edge on repeated misses. */

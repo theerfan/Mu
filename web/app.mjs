@@ -39,6 +39,7 @@ let run = null,
   positionAt,
   connecting = false,
   pendingPlay = 0;
+let reviewing = false;
 let drag = false,
   tunerOwnsMic = false,
   lastPitchTime = -Infinity,
@@ -75,18 +76,25 @@ function mark(i, correct, result, offset, miss = false) {
       if (run?.held || !run) render();
     }, 1400);
   }
-  $('score').hidden = false;
-  const hits = state.hits;
-  $('score').textContent = hits + ' / ' + state.marks.size;
+  showScore();
+}
+function showScore() {
+  $('score').hidden = !state.marks.size;
+  $('score').textContent = state.hits + ' / ' + state.marks.size;
+}
+function setReview(active) {
+  reviewing = active;
+  $('chart').classList.toggle('reviewing', active);
+  feedback(active ? 'Paused · Drag to review · Tap to resume' : '');
 }
 function clearScore() {
+  setReview(false);
   state.hits = 0;
   state.marks.clear();
   state.recent = null;
   clearTimeout(resultTimer);
   state.trace.length = 0;
-  $('score').hidden = true;
-  feedback();
+  showScore();
 }
 function render() {
   const { song, pos, speed } = state;
@@ -110,6 +118,11 @@ function render() {
   $('zoomOut').disabled = state.zoom <= 0.5;
   for (const b of $('sections').children)
     b.setAttribute('aria-pressed', String(+b.dataset.start === section.t));
+  if (reviewing && !song.file && !state.voice) {
+    const i = lowerBound(song.events, pos + 0.0005) - 1;
+    const mark = state.marks.get(i);
+    state.recent = mark?.result && pos - song.events[i].t <= 1 ? mark : null;
+  }
   positionAt = song.file ? waveform($('chart'), state) : draw($('chart'), state);
 }
 function pressPlay(playing) {
@@ -223,6 +236,11 @@ function pause() {
   pressPlay(false);
   if (state.song) render();
 }
+function pauseToReview() {
+  clearTimeout(resultTimer);
+  setReview(true);
+  pause();
+}
 function seek(t, resume = !!run, lead = false) {
   pause();
   state.pos = clamp(t, startTime(), endTime());
@@ -296,6 +314,7 @@ async function play(lead = true) {
     if (state.pos >= endTime() - 0.001 || state.pos < startTime()) state.pos = startTime();
     const { pos, song, speed } = state;
     if (song.file) {
+      setReview(false);
       recording.currentTime = pos;
       recording.volume = 1;
       recording.preservesPitch = true;
@@ -312,6 +331,18 @@ async function play(lead = true) {
       base = Math.min(to, Math.max(first, drill?.first ?? 0));
     if (state.wait && base >= to) throw Error('No targets left in this passage. Restart or change the loop.');
     if (pos === startTime()) clearScore();
+    else if (reviewing) {
+      // Keep every mark visible during review. Replace only replayed notes.
+      for (const [i, mark] of state.marks) {
+        if (i < base || i >= to) continue;
+        state.hits -= Number(mark.correct);
+        state.marks.delete(i);
+      }
+      state.trace = state.trace.filter(([t]) => t < pos);
+      state.recent = null;
+      setReview(false);
+      showScore();
+    }
     const beat = at(song.beats, pos),
       length = ((60 / at(song.map, pos).bpm) * 4) / beat.den / speed;
     const count = lead && !state.wait ? +$('count').value : 0;
@@ -840,7 +871,7 @@ $('seek').oninput = () => {
   if (!drag) {
     drag = run ? 'resume' : 'pause';
     pause();
-    clearScore();
+    if (!reviewing) clearScore();
   }
   state.pos = clamp(+$('seek').value, startTime(), endTime());
   render();
@@ -851,8 +882,33 @@ $('seek').onchange = () => {
   render();
   if (resume) play(false);
 };
-$('chart').onclick = (e) => {
-  const rect = $('chart').getBoundingClientRect();
+const chart = $('chart');
+let pointer = null;
+let dragged = false;
+chart.onpointerdown = (e) => {
+  if (!e.isPrimary || e.button !== 0) return;
+  dragged = false;
+  pointer = { id: e.pointerId, x: e.clientX, secondsPerPixel: positionAt(1) - positionAt(0) };
+  chart.setPointerCapture(e.pointerId);
+};
+chart.onpointermove = (e) => {
+  if (pointer?.id !== e.pointerId) return;
+  const dx = e.clientX - pointer.x;
+  if (!dragged && Math.abs(dx) < 6) return;
+  if (!dragged) pauseToReview();
+  dragged = true;
+  pointer.x = e.clientX;
+  state.pos = clamp(state.pos - dx * pointer.secondsPerPixel, startTime(), endTime());
+  render();
+};
+chart.onpointerup = chart.onpointercancel = chart.onlostpointercapture = (e) => {
+  if (pointer?.id === e.pointerId) pointer = null;
+};
+chart.onclick = (e) => {
+  if (dragged) return;
+  if (run) return pauseToReview();
+  if (reviewing) return play(false);
+  const rect = chart.getBoundingClientRect();
   const t = positionAt(e.clientX - rect.left, e.clientY - rect.top);
   if (state.song.file) {
     seek(t);
@@ -1030,6 +1086,10 @@ function showMix(mix) {
 }
 $('mixTab').onclick = () => showMix(true);
 $('setupTab').onclick = () => showMix(false);
+$('pauseMenu').onclick = () => {
+  if (run) pauseToReview();
+  $('settings').click();
+};
 $('settings').onclick = () => {
   showMix(true);
   $('monitorRow').hidden = $('monitorHelp').hidden = state.voice;

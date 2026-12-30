@@ -320,7 +320,11 @@ h1 {
   height: 100%;
   display: block;
   cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
 }
+#chart.reviewing { cursor: grab; }
+#chart.reviewing:active { cursor: grabbing; }
+#pauseMenu { margin-left: 6px; color: var(--green); background: #23332d; }
 .timeline {
   gap: 18px;
   background: #101316;

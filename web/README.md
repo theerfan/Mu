@@ -6,7 +6,8 @@ Open **Mu.html** in a current desktop browser. You can copy just that file to an
 
 - Press **Space** or the green play button to try the first exercise. Click the title to choose another exercise or a track you imported this session.
 - **Import song** accepts Guitar Pro, MusicXML with string and fret information, alphaTex, Mu JSON, plain-text tabs and browser-decodable recordings. You can also drop a file onto the player. Pick a track if the score has several playable stringed parts.
-- For guitar, play the fret number when it meets the green line. The high string is on top. Use the arrow keys to step through notes. Clicking a note lets you hear it.
+- For guitar, play the fret number when it meets the green line. The high string is on top. Use the arrow keys to step through notes. Before playing, click a note to hear it.
+- Tap the moving chart to pause and keep the results visible. Drag right to rewind or left to move ahead. Tap again to resume from there. The pause button at the top right opens the mixer.
 - For singing, select **Singing**. The target follows the highest note of each event in the chosen part. Use the settings button to shift the key. With the mic enabled, the blue line shows your pitch.
 - Use **−** and **+** by the percentage to change speed from 40% to 150%. Click the percentage for normal speed. The buttons above the chart change horizontal zoom.
 - Select **Loop section** to repeat the current section. Press **L** for a custom range. Choose the first and last bars to include or switch to **Seconds** for precise cuts. Audio-only recordings use seconds. Click a section name below the chart to jump there.
@@ -35,7 +36,7 @@ Review the two-bar tiles after playing guitar with input enabled. The highlighte
 
 **H**, **P** and **P.M.** mark hammer-ons, pull-offs and palm muting. Bend distances are in semitones. Technique labels are instructions, and scoring still uses pitch and timing.
 
-Click anywhere on a fret’s visible length to jump to its start. Clear a loop while playing to continue past its previous end.
+Before playing, click anywhere on a fret’s visible length to jump to its start. Clear a loop while playing to continue past its previous end.
 
 Mic input is analyzed locally. Switching away pauses playback and releases the mic. Reloading closes the current session and clears its imports and results. Mu does not upload files or store practice history.
 

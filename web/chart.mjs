@@ -243,6 +243,8 @@ export function draw(canvas, state) {
   // The back half of a sustained fret still belongs to that fret, even when
   // another note starts closer to the pointer on a different string.
   return (cursorX, cursorY) => {
+    // Drags follow chart time continuously, without snapping to a fret.
+    if (cursorY == null) return pos + (cursorX - head) / pps;
     for (let i = targets.length - 1; i >= 0; i--) {
       const box = targets[i];
       if (cursorX >= inset && cursorX >= box.left && cursorX <= box.right &&
