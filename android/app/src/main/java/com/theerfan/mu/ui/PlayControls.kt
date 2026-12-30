@@ -11,9 +11,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,8 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -40,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -142,7 +147,7 @@ fun ScrubMinimap(
                 for (x in listOf(x0, x1)) {
                     drawCircle(Color.Black.copy(alpha = 0.35f), knob, Offset(x, h / 2f + 1.2.dp.toPx()))
                     drawCircle(Color.White, knob, Offset(x, h / 2f))
-                    drawCircle(PlayLime, knob * 0.42f, Offset(x, h / 2f))
+                    drawCircle(MuColors.primary, knob * 0.42f, Offset(x, h / 2f))
                 }
             }
             if (playhead >= 0) {
@@ -179,14 +184,27 @@ private fun rangeOrWhole(start: Double, end: Double, songEnd: Double): ClosedFlo
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun StudioSlider(value: Float, onValue: (Float) -> Unit, label: String, modifier: Modifier,
+                         enabled: Boolean = true, tint: Color = MuColors.primary, range: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0) {
+    Slider(value, onValue, modifier.semantics { contentDescription = label }, enabled = enabled, valueRange = range, steps = steps,
+        thumb = { Box(Modifier.size(18.dp).clip(CircleShape).background(if (enabled) Color.White else MuColors.textMuted)) },
+        track = {
+            val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color(0x30FFFFFF))) {
+                if (enabled) Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(tint))
+            }
+        })
+}
+
+@Composable
 internal fun MixLevel(label: String, level: Float, enabled: Boolean = true, tint: Color = MuColors.primary,
                       onLevel: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (enabled) MuColors.text else MuColors.textMuted, fontWeight = FontWeight.Bold,
             fontSize = 14.sp, modifier = Modifier.width(104.dp))
-        Slider(level, { onLevel(if (it < .025f) 0f else (it * 100).roundToInt() / 100f) },
-            Modifier.weight(1f).semantics { contentDescription = label }, enabled = enabled,
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = tint, inactiveTrackColor = Color(0x30FFFFFF)))
+        StudioSlider(level, { onLevel(if (it < .025f) 0f else (it * 100).roundToInt() / 100f) },
+            label, Modifier.weight(1f), enabled, tint)
         Box(Modifier.width(48.dp), contentAlignment = Alignment.CenterEnd) {
             Text(when {
                 !enabled -> "—"
@@ -207,17 +225,19 @@ fun PausePanel(
     waitMode: Boolean, onWaitMode: (Boolean) -> Unit,
     autoSpeedUp: Boolean, onAutoSpeedUp: (Boolean) -> Unit,
     loop: ClosedFloatingPointRange<Double>?, onLoop: (ClosedFloatingPointRange<Double>?) -> Unit,
-    onResume: () -> Unit, onRestart: () -> Unit, onFinish: () -> Unit, onQuit: () -> Unit, preparing: String?, audioError: String?,
+    onResume: () -> Unit, onRestart: () -> Unit, onFinish: (() -> Unit)?, onQuit: () -> Unit, preparing: String?, audioError: String?,
     mix: @Composable () -> Unit, modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.widthIn(max = 1000.dp).fillMaxWidth()) {
-        val wide = maxWidth >= 690.dp
-        val card = Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xF2101113))
+        val wide = maxWidth >= 624.dp
+        val showTempoTitle = if (wide) maxWidth >= 840.dp else maxWidth >= 415.dp
+        val card = Modifier.then(if (wide) Modifier.fillMaxHeight() else Modifier).clip(RoundedCornerShape(24.dp)).background(Color(0xF2101113))
             .border(1.dp, MuColors.stroke, RoundedCornerShape(24.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().then(if (wide) Modifier.heightIn(max = 390.dp).height(IntrinsicSize.Max) else Modifier),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(
-                Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(if (wide) 6.dp else 12.dp),
+                Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (wide) 4.dp else 12.dp),
             ) {
                 if (audioError != null) Banner(audioError, MuColors.wrong, action = "Audio", onAction = LocalOpenAudio.current ?: {})
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -232,15 +252,15 @@ fun PausePanel(
                         Text("${clock(pos)} / ${clock(song.endTime)}",
                             color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    ChunkyButton(preparing ?: "Resume", onResume, Modifier.width(170.dp), icon = Icons.Filled.PlayArrow, enabled = preparing == null, height = 54.dp)
+                    ChunkyButton(preparing ?: "Resume", onResume, Modifier.width(132.dp), icon = Icons.Filled.PlayArrow, enabled = preparing == null, height = 54.dp)
                 }
                 if (!wide) mix()
                 // Tempo
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Tempo", color = MuColors.textDim, modifier = Modifier.width(64.dp))
+                    if (showTempoTitle) Text("Tempo", color = MuColors.textDim, modifier = Modifier.width(64.dp))
                     StepButton("−") { onSpeed(((speed - 0.05f) * 20).roundToInt() / 20f) }
-                    Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp,
-                        modifier = Modifier.width(64.dp).padding(horizontal = 6.dp), maxLines = 1)
+                    Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 17.sp,
+                        modifier = Modifier.semantics { contentDescription = "Tempo" }.width(64.dp).padding(horizontal = 6.dp), maxLines = 1)
                     StepButton("+") { onSpeed(((speed + 0.05f) * 20).roundToInt() / 20f) }
                     Spacer(Modifier.width(10.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -259,11 +279,19 @@ fun PausePanel(
                 }
                 // Loop
                 Text("LOOP", style = OverlineStyle)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val loopScroll = rememberScrollState()
+                Row(Modifier.drawWithContent {
+                    drawContent()
+                    val fade = 18.dp.toPx()
+                    val edge = Color(0xFF101113)
+                    if (loopScroll.canScrollForward) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, edge), size.width - fade, size.width))
+                    if (loopScroll.canScrollBackward) drawRect(Brush.horizontalGradient(listOf(edge, Color.Transparent), 0f, fade))
+                }.horizontalScroll(loopScroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Chip("Off", loop == null) { onLoop(null) }
                     val range = grid.fourBars(pos)
                     if (range.endInclusive > range.start) {
-                        Chip("Loop 4 bars", loop == range) { onLoop(range) }
+                        val count = (Timing.firstAtOrAfter(grid.bars, range.endInclusive) - Timing.firstAtOrAfter(grid.bars, range.start)).coerceAtLeast(1)
+                        Chip(if (count == 1) "Loop 1 bar" else "Loop $count bars", loop == range) { onLoop(range) }
                     }
                     for (sec in song.sections) {
                         if (sec.end - sec.start < 1.0) continue
@@ -276,24 +304,24 @@ fun PausePanel(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Auto speed-up (+5%)", color = MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Optional: raise tempo by 5% (up to 100%) after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 12.sp)
+                            Text("After a clean loop (85% or better), up to full speed", color = MuColors.textMuted, fontSize = 12.sp)
                         }
                         Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
                             uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
                     }
                 }
-                Text(if (loop == null) "Tap the bar to jump. Drag its ends to loop." else
+                Text(if (loop == null) "Tap to jump · Drag the ends to loop" else
                     "Looping ${clock(loop.start)}–${clock(loop.endInclusive)}. Drag the handles on the bar to resize it.",
                     color = MuColors.textMuted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextAction("Restart", Icons.Filled.Refresh, onRestart)
-                    TextAction("See results", null, onFinish)
+                    if (onFinish != null) TextAction("Results", null, onFinish)
                     Spacer(Modifier.weight(1f))
                     TextAction("Quit", null, onQuit, MuColors.wrong)
                 }
             }
-            if (wide) Column(Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(16.dp)) {
+            if (wide) Column(Modifier.weight(1f).then(card).verticalScroll(rememberScrollState()).padding(14.dp)) {
                 mix()
             }
         }
@@ -309,9 +337,9 @@ private fun StepButton(label: String, onClick: () -> Unit) {
 
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.clip(RoundedCornerShape(50)).background(if (selected) MuColors.accent else Color(0x14FFFFFF)).clickable(onClick = onClick)
+    Box(Modifier.clip(RoundedCornerShape(50)).background(if (selected) MuColors.primary.copy(.18f) else Color(0x14FFFFFF)).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 7.dp)) {
-        Text(label, color = if (selected) Color.White else MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+        Text(label, color = if (selected) MuColors.primary else MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
     }
 }
 
@@ -319,58 +347,18 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun TextAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, onClick: () -> Unit, color: Color = MuColors.textDim) {
     Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) { androidx.compose.material3.Icon(icon, null, tint = color, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)) }
-        Text(label.uppercase(), color = color, fontWeight = FontWeight.Black, fontSize = 13.sp, letterSpacing = 0.8.sp)
+        Text(label, color = color, fontWeight = FontWeight.Bold, fontSize = 14.sp)
     }
 }
 
-/** Lime field behind the fretboard (Yousician-style stage). */
-val PlayLime = Color(0xFF98D63C)
-private val PlayLimeTop = Color(0xFFA8E252)
-private val PlayLimeBottom = Color(0xFF8FCF34)
-private val PlayStreakTop = Color(0xFF7BE86B)
-private val PlayStruggleEdge = Color(0xFFD9724B)
-
-/**
- * Bright lime field with soft vertical bands and drifting sparkles. [t] drives the motion (song time), so
- * sparkles stand still while paused. High [streak] adds a vivid emerald glow; [struggle] subtly warms the top edge.
- */
+/** A quiet backdrop keeps the string colours readable. Warm the edge on repeated misses. */
 @Composable
-fun AirBackground(streak: Int, struggle: Float, t: Double, modifier: Modifier = Modifier) {
+fun StageBackground(streak: Int, struggle: Float, modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        val streakAmt = (streak / 20f).coerceIn(0f, 1f)
-        val struggleAmt = (struggle * 0.35f).coerceIn(0f, 0.35f)
-        val topCol = lerp(lerp(PlayLimeTop, PlayStreakTop, streakAmt * 0.45f), PlayStruggleEdge, struggleAmt)
-        val midCol = lerp(PlayLime, Color(0xFF84D644), streakAmt * 0.35f)
-        drawRect(Brush.verticalGradient(listOf(topCol, midCol, PlayLimeBottom)))
-        val w = size.width
-        val h = size.height
-        val bands = 5
-        val bw = w / bands
-        for (i in 0 until bands) {
-            val band = if (i % 2 == 0) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
-            drawRect(band, Offset(i * bw, 0f), Size(bw, h))
-        }
-        drawCircle(
-            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.16f + streakAmt * 0.12f), Color.Transparent), Offset(w * 0.5f, h * 0.18f), w * 0.4f),
-            w * 0.4f, Offset(w * 0.5f, h * 0.18f),
-        )
-        val twinkle = 0.80f + 0.25f * streakAmt - 0.12f * struggleAmt
-        val speedMul = 1.0 + streakAmt * 0.65
-        for (i in 0 until 54) {
-            val r1 = (i * 0.6180339f) % 1f
-            val r2 = (i * 0.3819660f + 0.17f) % 1f
-            val r3 = (i * 0.7548776f + 0.31f) % 1f
-            val x = (((r1 + (t * 0.003 * speedMul * (0.4 + r3)).toFloat()) % 1f) + 1f) % 1f * w
-            val y = (1f - (((r2 + (t * 0.018 * speedMul * (0.35 + r3)).toFloat()) % 1f) + 1f) % 1f) * h
-            val rad = (1.0f + 2.3f * r3).dp.toPx()
-            val alpha = ((0.18f + 0.55f * r3) * twinkle).coerceIn(0f, 1f)
-            drawCircle(Color.White.copy(alpha = alpha), rad, Offset(x, y))
-            if (i % 6 == 0) {
-                val arm = rad * 2.6f
-                val sw = rad * 0.32f
-                drawLine(Color.White.copy(alpha = alpha), Offset(x - arm, y), Offset(x + arm, y), sw, StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = alpha), Offset(x, y - arm), Offset(x, y + arm), sw, StrokeCap.Round)
-            }
-        }
+        val green = lerp(Color(0xFF142723), Color(0xFF124936), (streak / 20f).coerceIn(0f, 1f))
+        val edge = lerp(green, Color(0xFF44252D), struggle.coerceIn(0f, 1f))
+        drawRect(Brush.verticalGradient(listOf(Color(0xFF0B1115), Color(0xFF080C10))))
+        drawRect(Brush.radialGradient(listOf(edge, Color.Transparent),
+            center = Offset(size.width * .22f, 0f), radius = size.width * .7f))
     }
 }

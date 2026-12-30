@@ -34,7 +34,8 @@ internal fun PracticeCard(
     val part = selected.part
     val latest = selected.latest
     val speed = latest.speed
-    val slower = (speed - 15).coerceAtLeast(40)
+    val suggested = latest.suggestedSpeed
+    val alternate = if (suggested != speed) speed else latest.slowerSpeed
     val available = ready && preparing == null
     MuCard(Modifier.fillMaxWidth(), padding = 14.dp, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val summary = @Composable {
@@ -69,14 +70,14 @@ internal fun PracticeCard(
         }
         val actions = @Composable {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (part.start > 0) Text("Start on bar ${part.bar - 1}. Score ${part.label.lowercase()}.", color = MuColors.textDim, fontSize = 13.sp)
+                if (part.start > 0) Text("Lead-in from bar ${part.bar - 1} · Score ${part.label.lowercase()}", color = MuColors.textDim, fontSize = 13.sp)
                 if (error != null) Banner(error, MuColors.wrong)
                 Column {
-                    ChunkyButton(preparing ?: "Practice ${part.label} · $speed%", { onPractice(part, speed / 100f, false) },
+                    ChunkyButton(preparing ?: "Practice ${part.label.lowercase()} at $suggested%", { onPractice(part, suggested / 100f, false) },
                         Modifier.fillMaxWidth(), enabled = available, height = 50.dp)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
-                        if (slower < speed) TextButton(onClick = { onPractice(part, slower / 100f, false) }, enabled = available) {
-                            Text("Slow to $slower%", color = MuColors.cyan)
+                        if (alternate != suggested) TextButton(onClick = { onPractice(part, alternate / 100f, false) }, enabled = available) {
+                            Text(if (alternate < suggested) "Slow to $alternate%" else "Retry at $alternate%", color = MuColors.cyan)
                         }
                         TextButton(onClick = { onPractice(part, 1f, true) }, enabled = available) {
                             Text("In context · 100%", color = MuColors.cyan)

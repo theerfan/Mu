@@ -23,7 +23,7 @@ old one (an APK from before this change needs one uninstall).
 
 1. Open **Audio**. Select input and output independently. **Auto** prefers USB. **Use USB only** keeps recording and playback on USB. If Mu cannot open both, it stays silent. Choose **Android default** for normal system routing. Use **Test output** to check the headphones.
 2. Play one string. Check that the input meter moves. For stereo interfaces use the channel with the clean guitar signal, or let Auto choose the stronger channel. Raise **Detection gain** for quiet inputs. Lower it if the meter clips. Live monitoring starts off. You can replay the short clip captured by **Sound check**.
-3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap its frequency to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents. When a fading note becomes hard to measure, **Last reading** briefly shows the last reliable value in gray. Pick the string again for a fresh reading.
+3. In **Tuner**, tap a peg to lock that string, including E2 or E4. Tap **Hear** to play a reference tone. **Auto** follows the closest standard open string. The green zone is within five cents. When a fading note becomes hard to measure, **Last reading** briefly shows the last reliable value in gray. Pick the string again for a fresh reading.
 4. Use **Calibrate** for each input and output pair. With headphones use **Tap-along**. Count four clicks, then strum muted strings on the next 16. Speaker-to-mic loopback is available only when the built-in mic and speaker are active.
 5. Pick a song, set the tempo (40–150 %), toggle the metronome and press **Start**.
 
@@ -58,7 +58,7 @@ level fell in one second, when the recording extends that far beyond the peak.
 Positive Grid [supports computer USB audio and excludes Android](https://help.positivegrid.com/hc/en-us/articles/29251470632973-USB-Recording). Mu includes an experimental alternative for phones with USB host support. The app needs the Spark GO USB device to appear on the Android USB bus. The separate MIDI device cannot carry guitar audio.
 
 1. Disconnect Spark GO Audio from Bluetooth, power on the GO, connect it to the phone with a data cable and plug headphones into the amp.
-2. Open **Audio**. If Android already offers Spark GO USB input and output, try selecting both. If either port is missing, tap **Connect Spark GO** and allow USB access. You can tap it before connecting the cable. Keep Audio open while the GO starts up. Use **Return to Android audio** to release it.
+2. Open **Audio**. If Android already offers Spark GO USB input and output, try selecting both. If either port is missing, tap **Connect Spark GO** and allow USB access. You can tap it before connecting the cable. Keep Audio open while the GO starts up. Tap **Use Android audio** to release it.
 3. Look for a clear change on the input meter while picking an open string. Test the output, then tune and run tap-along calibration. If the amp goes away, reconnect and grant permission as needed. Direct mode does not use the phone speaker.
 
 When the GO is plugged in, Android may offer to open Mu for the audio device. Accepting grants access for this connection. After unplugging, Android can ask again. If direct USB is saved, open **Audio** and tap **Reconnect Spark GO** or **Retry**. Leave Audio open while you plug in the amp. Mu waits for the audio device and asks for access if needed. If an authorized GO takes a moment to start streaming, Mu tries twice more. Direct mode stays silent on disconnect.
@@ -73,7 +73,7 @@ When the GO is plugged in, Android may offer to open Mu for the audio device. Ac
 This is an app-only USB streaming implementation. It checks the configuration for the observed 10d6:0211 audio device and uses its UAC1 stereo playback and mono capture endpoints at 44.1 kHz. It does not install anything into Android or change firmware. It may fail if the phone cannot enumerate the GO, the USB interfaces cannot be claimed, or a firmware version exposes a different format. Descriptor and synthetic PCM tests run on the host. Live duplex streaming still needs validation on physical Android hardware.
 
 ## Songs
-**Online search** (home screen → *Search songs and tabs online*): searches Songsterr (band songs; pick your guitar
+**Online search** (home screen → *Search songs & tabs*): searches Songsterr (band songs; pick your guitar
 part, and the drums, bass, vocal melody and up to two other guitars become the synth band) and Classtab (~4000 free
 classical tabs in plain text). Results are converted on the phone (`online/Online.kt`, `song/AsciiTab.kt`) and saved
 with your songs, so they work offline afterwards. Songsterr is used through its unofficial web API: it can change or
@@ -100,18 +100,20 @@ cd importer && npm install
 node mu-import.mjs song.gp5 --list          # list tracks
 node mu-import.mjs song.gp5 --track 1 -o song.json
 ```
-On the phone either tap **Import a song** (file picker, end of the song list), or *Share* / *Open with* the JSON from any app (Files,
+On the phone either tap **Import** beside search, or *Share* / *Open with* the JSON from any app (Files,
 Drive, a chat app) and pick Mu. Imported songs live in app storage; delete them with the bin icon.
 
 ## Play screen
-Tap **Tune for song** in setup to use the chart’s open strings. If a capo is specified, put it on first.
+Choose a version and tempo in setup. **Backing** controls the band and note guide. **Options** includes the metronome, count-in volume and automatic speed increases in loops.
+
+Tap **Tune** in setup to use the chart’s open strings. If a capo is specified, put it on first.
 The tuner adjusts the targets for that fret. Tap **Capo** to check the strings with the capo off.
 On six-string charts, changed strings have a gold ring. A single change selects that string automatically.
 The home tuner stays in standard tuning.
 
 **Practice this part** on the results screen suggests a passage using missed notes, pitch and timing.
-Select a tile to inspect that passage. Tap the green button to retry at the last speed, slow down by
-15 percentage points, or use **In context** for full speed with the adjacent bars. The previous bar
+Select a tile to inspect that passage. If you hit fewer than three quarters of the targets above 75% tempo,
+Mu suggests a slower retry and keeps the previous speed available. Choose **In context** for full speed with the adjacent bars. The previous bar
 leads you in when available. Only the selected bars count. Mu keeps the last two attempts per passage
 while the arrangement is open, including completed loops.
 
@@ -120,12 +122,13 @@ A slide points toward the destination fret. Bend amounts are in semitones. These
 Mu grades pitch and timing without trying to verify your fingering.
 
 Tap the fretboard or press Back to pause. Use the timeline below the pause panel to jump to a note or drag
-from either end to set a loop. **Loop 4 bars** starts at the beginning of the current bar and follows meter
+from either end to set a loop. The bar loop starts at the current bar and includes up to four bars, following meter
 and tempo changes. You can also choose a named section. Change speed from 40% to 150% in setup or during play.
 
 The results show early, on-time and late hits, plus the average distance from the beat. A note within 40 ms
 counts as on time. Wait mode shows matches and skips separately. Seeking, looping and Wait mode count as
-practice and leave personal bests unchanged. If you missed every note, tap **Check audio** to test the input.
+practice and leave personal bests unchanged. Open **Audio** from pause or results to check the input without losing your place.
+Returning from Audio resets software guitar monitoring to off.
 
 ## How it works
 ```

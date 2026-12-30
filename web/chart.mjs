@@ -1,6 +1,5 @@
 import { lowerBound, noteName, pcs, clamp } from './song.mjs';
 
-const colors = ['#ff738a', '#ffac63', '#ffdc60', '#68e69a', '#62bdff', '#b794ff', '#ef8fe7', '#77dedc'];
 const green = '#68f29a';
 const frets = ['#868d98', '#ef762a', '#b44bd5', '#eda008', '#e6527b', '#239fe1'];
 const fretColor = (n) => frets[n > 0 ? 1 + ((n - 1) % (frets.length - 1)) : 0];
@@ -147,9 +146,22 @@ export function draw(canvas, state) {
       continue;
     }
     const tag = ev.cue || ev.chord;
-    if (tag && px - lastLabel > 38 && (!state.recent || px > head + 26)) {
-      text(tag.slice(0, 12), px + 12, top * 0.46, ev.cue ? '#73e4fa' : '#f3f6fc', ev.cue ? 13 : 16, 700);
-      lastLabel = px + Math.max(0, tag.length * 7 - 32);
+    if (tag && (!state.recent || px > head + 26)) {
+      const label = tag.slice(0, 12);
+      const center = px + Math.min(18, gap * 0.46);
+      const font = ev.cue ? 12 : 15;
+      ctx.font = '700 ' + font + 'px -apple-system, BlinkMacSystemFont, sans-serif';
+      const width = Math.ceil(ctx.measureText(label).width) + 8;
+      const left = Math.max(center - width / 2, lastLabel + 3);
+      if (left <= center - 3) {
+        const cy = top * 0.46;
+        if (ev.cue) {
+          box(left, cy - 10, width, 20, 6, '#10373e');
+          line(center, cy + 10, center, y(ev.notes[0].string - 1) - gap * 0.43, '#73e4fa77', 1.3);
+        }
+        text(label, left + width / 2, cy, ev.cue ? '#8defff' : '#f3f6fc', font, 700);
+        lastLabel = left + width;
+      }
     }
     if (ev.slideFrom != null) {
       const row = y(ev.notes[0].string - 1) - Math.min(gap * 0.55, 24);
@@ -215,7 +227,7 @@ export function draw(canvas, state) {
       .reverse()
       .forEach((m, i) => {
         const pc = pcs[m % 12];
-        text(i === 0 && m >= 64 ? pc.toLowerCase() : pc, inset / 2, y(i), colors[i], narrow ? 15 : 17, 680);
+        text(i === 0 && m >= 64 ? pc.toLowerCase() : pc, inset / 2, y(i), i >= song.tuning.length - 3 ? '#e5cfa0' : '#d8dce2', narrow ? 15 : 17, 680);
       });
   if (!voice && state.recent) {
     const { result } = state.recent;

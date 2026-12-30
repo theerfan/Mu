@@ -14,6 +14,16 @@ class PracticeTest {
     private fun hit(i: Int, dt: Float = 0f) = Judgement(Kind.HIT, if (dt == 0f) Grade.PERFECT else Grade.GOOD,
         i, dt, 0f, 40, 0f, 1f, -1, -1)
     private fun miss(i: Int) = hit(i).copy(kind = Kind.MISS, grade = Grade.NONE)
+    @Test fun retryTempoOnlySlowsChallengingPassagesAndKeepsTheChosenSpeedAvailable() {
+        val hard = Attempt(100, 8, 5, 0, 0, 3, 0, 0, null)
+        assertEquals(85, hard.suggestedSpeed)
+        assertEquals(100, hard.speed)
+        assertEquals(100, hard.copy(hits = 6, missed = 2).suggestedSpeed)
+        assertEquals(75, hard.copy(speed = 80).suggestedSpeed)
+        assertEquals(70, hard.copy(speed = 70).suggestedSpeed)
+        assertEquals(40, hard.copy(speed = 40).slowerSpeed)
+    }
+
     @Test fun originalPositionsAndOnlyScoredBarsSurviveRetry() {
         val marks = song.events.indices.associateWith { if (it in 2..3) miss(it) else hit(it) }
         val hardest = book.record(marks, 1f).maxBy { it.priority }

@@ -56,7 +56,7 @@ fun judgementColor(j: Judgement): Color = when (j.result) {
 // Correct pitches turn green. Direction and timing are carried by the stamp and label.
 private fun scoredFill(j: Judgement) = if (j.kind == Kind.HIT) Success else judgementColor(j)
 
-// Flat charcoal board, bright strings, fret-coloured note capsules. The lime field behind it is drawn by the caller.
+// Flat charcoal board, bright strings, fret-coloured note capsules.
 private val Board = Color(0xFF1F2124)
 private val BoardGutter = Color(0xFF15171A)
 private val BoardLine = Color(0xFF0E0E0E)
@@ -136,7 +136,7 @@ const val HIGHWAY_LOOKAHEAD_SEC = 2.2f
 @Composable
 fun Highway(
     song: Song, speed: Double, times: DoubleArray, beatTimes: DoubleArray, grid: Timing.Grid, songTime: Double,
-    judged: Map<Int, Judgement>, modifier: Modifier = Modifier, waitingIndex: Int? = null, latest: Judgement? = null,
+    judged: Map<Int, Judgement>, modifier: Modifier = Modifier, waitingIndex: Int? = null, latest: Judgement? = null, preview: Boolean = false,
 ) {
     val measurer = rememberTextMeasurer()
     val resultText = remember(song, latest, measurer) {
@@ -193,10 +193,11 @@ fun Highway(
         val w = size.width
         val h = size.height
         val bottomGap = 8.dp.toPx()
-        // Leave the top of the lime for combo, live feedback, score, tempo slider, and chord diagrams.
-        val minTop = 176.dp.toPx().coerceAtMost(h * 0.48f)
-        val floor = minOf(strings * 24.dp.toPx(), h * 0.62f)
-        var boardH = (h - bottomGap - minTop).coerceIn(floor, h * 0.62f)
+        // Leave the top of the stage for combo, live feedback, score, tempo slider, and chord diagrams.
+        val minTop = if (preview) 25.dp.toPx() else 176.dp.toPx().coerceAtMost(h * .48f)
+        val maxBoard = if (preview) h * .84f else h * .62f
+        val floor = minOf(strings * 24.dp.toPx(), maxBoard)
+        var boardH = (h - bottomGap - minTop).coerceIn(floor, maxBoard)
         var boardTop = h - bottomGap - boardH
         if (boardTop < minTop) {
             boardTop = minTop
@@ -282,7 +283,7 @@ fun Highway(
 
         // Vertical playhead / timing line + string target rings
         val waiting = waitingIndex != null
-        val headColor = if (waiting) MuColors.cyan else Color.White
+        val headColor = if (waiting) MuColors.cyan else MuColors.primary
         drawRect(
             Brush.horizontalGradient(
                 listOf(Color.Transparent, headColor.copy(alpha = if (waiting) 0.30f else 0.16f), Color.Transparent),
@@ -350,11 +351,15 @@ fun Highway(
         for (s in 1..strings) {
             val layout = stringLabels.getOrNull(s - 1) ?: continue
             val y = sy(s)
-            drawText(layout, topLeft = Offset((gutterW - layout.size.width) / 2f, y - layout.size.height / 2f))
+            val fit = minOf(1f, spacing * 1.15f / layout.size.height, gutterW * .92f / layout.size.width)
+            withTransform({ scale(fit, fit, Offset(gutterW / 2f, y)) }) {
+                drawText(layout, topLeft = Offset((gutterW - layout.size.width) / 2f, y - layout.size.height / 2f))
+            }
         }
 
 
-        drawChordCards(chords, songTime, times, strings, cardTitle, fretNums, boardTop, nowU)
+        val cardsBottom = if (cueText.isEmpty()) boardTop else boardTop - 17.dp.toPx()
+        if (!preview) drawChordCards(chords, songTime, times, strings, cardTitle, fretNums, cardsBottom, nowU)
         // Labels sit over the destination fret. Never obscure its number or the result stamp.
         var right = gutterW
         i = Timing.firstAtOrAfter(times, tMin)
@@ -362,12 +367,11 @@ fun Highway(
             val cue = cues[i]
             if (cue != null) {
                 val x = u(times[i]) + headW / 2
-                val note = song.events[i].notes.singleOrNull()
-                val y = if (note == null) boardTop - 13.dp.toPx() else sy(note.string) - nh * .5f - 8.dp.toPx()
+                val y = boardTop - 12.dp.toPx()
                 val layout = cueText.getValue(cue.label)
                 val half = layout.size.width / 2f + 5.dp.toPx()
                 val left = x - half
-                if (left > right && (latest == null || x > nowU + headW || y > boardTop)) {
+                if (left > right && (latest == null || x > nowU + headW)) {
                     val prev = cue.from?.let { u(times[it]) + headW / 2 }
                     if (prev != null && left - prev > 8.dp.toPx()) {
                         val start = Offset(maxOf(prev, gutterW), y + 6.dp.toPx())
@@ -406,7 +410,10 @@ private fun DrawScope.drawFret(
     val start = Offset(x, top)
     val fill = judgement?.let(::scoredFill) ?: fretColor(note.fret)
     drawRoundRect(Color.Black.copy(alpha = 0.46f), start + Offset(0f, 2.dp.toPx()), rect, corner)
-    drawRoundRect(fill, start, rect, corner)
+    if (fill == MissNote) {
+        drawRoundRect(Color(0xFF491F2B), start, rect, corner)
+        drawRoundRect(MissNote, start, rect, corner, style = Stroke(1.8.dp.toPx()))
+    } else drawRoundRect(fill, start, rect, corner)
     clipRect(x, top, x + width, y) {
         drawRoundRect(Color.White.copy(alpha = 0.12f), start, rect, corner)
     }
@@ -609,12 +616,12 @@ private fun DrawScope.drawChordName(c: ChordMark, layout: TextLayoutResult) {
     }
 }
 
-private val CardNavy = Color(0xFF2B4A9D)
+private val CardNavy = Color(0xFF203549)
 private val CardGrid = Color(0xFF2A3246)
 private val CardGridLine = Color(0xFF585A5F)
 
 /**
- * Up to two shape cards in the lime above the board: the chord you're on (or about to play) and the next one.
+ * Up to two shape cards above the board: the chord you're on (or about to play) and the next one.
  * Navy card, name on its own row, dark fretboard inset, open rings and mutes left of the nut/grid.
  */
 private fun DrawScope.drawChordCards(
@@ -628,10 +635,10 @@ private fun DrawScope.drawChordCards(
     }.take(2)
     if (upcoming.isEmpty()) return
     // Clear the top HUD row (streak badge, feedback pill, tempo slider, score).
-    val reservedTop = 64.dp.toPx()
+    val reservedTop = if (size.width < 594.dp.toPx()) 140.dp.toPx() else 70.dp.toPx()
     val aboveBoard = 8.dp.toPx()
     val avail = boardTop - reservedTop - aboveBoard
-    if (avail < 64.dp.toPx()) return
+    if (avail < 56.dp.toPx()) return
     val cardH = avail.coerceAtMost(164.dp.toPx())
     val cardTop = boardTop - aboveBoard - cardH
     val cardW = cardH * 1.34f

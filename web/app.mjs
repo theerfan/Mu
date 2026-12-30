@@ -198,6 +198,7 @@ function setLoop(range) {
   state.loop = range;
   pressed('loop', !!range);
   $('clearLoop').hidden = !range;
+  $('loopSection').hidden = !!range;
   $('clearLoop').title = range ? time(range.t) + ' – ' + time(range.end) : '';
   rail.style.setProperty('--a', range ? (range.t / state.song.end) * 100 + '%' : '0%');
   rail.style.setProperty('--b', range ? (range.end / state.song.end) * 100 + '%' : '0%');
@@ -689,11 +690,51 @@ function songs(tracks = library) {
   );
   modal('songsDlg');
 }
+// Use the chart's actual downbeats, including meter and tempo changes. The
+// last bar is inclusive, with a shortened final bar ending at the song end.
+function barLoop() {
+  const first = $('firstBar').valueAsNumber, last = $('lastBar').valueAsNumber;
+  const bars = state.song.beats.filter((b) => b.beat === 0);
+  if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > bars.length) return null;
+  const end = bars[last]?.t ?? state.song.end;
+  // Imported timestamps may be rounded to milliseconds at a bar boundary.
+  const next = state.song.events[lowerBound(state.song.events, end - 0.0005)];
+  return { t: bars[first - 1].t, end: next && next.t < end ? next.t : end };
+}
+function updateBars() {
+  const range = barLoop();
+  $('barPreview').textContent = range
+    ? time(range.t) + ' – ' + time(range.end) + ' · ' + (range.end - range.t).toFixed(1) + ' s'
+    : 'Choose a range within bars 1–' + $('lastBar').max + '.';
+  $('applyLoop').disabled = !range;
+}
+function loopUnits(bars) {
+  $('barRange').hidden = !bars;
+  $('timeRange').hidden = bars;
+  pressed('byBar', bars);
+  pressed('byTime', !bars);
+  $('applyLoop').disabled = false;
+  if (bars) updateBars();
+}
+$('byBar').onclick = () => loopUnits(true);
+$('byTime').onclick = () => loopUnits(false);
+$('firstBar').oninput = $('lastBar').oninput = updateBars;
 function openLoop() {
   const section = at(state.song.sections, state.pos);
   modal('loopDlg');
-  $('a').value = (state.loop?.t ?? section.t).toFixed(3);
-  $('b').value = (state.loop?.end ?? section.end).toFixed(3);
+  const range = state.loop ?? section;
+  $('a').value = range.t.toFixed(3);
+  $('b').value = range.end.toFixed(3);
+  if (state.song.file) loopUnits(false);
+  else {
+    const beats = state.song.beats;
+    $('firstBar').max = $('lastBar').max = beats.at(-1).bar + 1;
+    $('firstBar').value = at(beats, range.t).bar + 1;
+    $('lastBar').value = at(beats, range.end - 0.0011).bar + 1;
+    const bars = barLoop();
+    // Preserve partial-bar selections until the user explicitly switches units.
+    loopUnits(!!bars && Math.abs(bars.t - range.t) < 0.001 && Math.abs(bars.end - range.end) < 0.001);
+  }
   $('unloop').hidden = !state.loop;
   $('reviewLoop').hidden = !lastLoop || state.voice;
   list(
@@ -914,6 +955,7 @@ $('click').onclick = () => {
   if (!state.click) audio.stop('click');
 };
 $('loop').onclick = openLoop;
+$('loopSection').onclick = () => applyLoop(at(state.song.sections, state.pos));
 $('reviewLoop').onclick = () => {
   if (!lastLoop) return;
   $('loopDlg').close();
@@ -922,7 +964,10 @@ $('reviewLoop').onclick = () => {
 $('clearLoop').onclick = $('unloop').onclick = () => applyLoop(null);
 $('markA').onclick = () => ($('a').value = Math.max(0, state.pos).toFixed(3));
 $('markB').onclick = () => ($('b').value = Math.max(0, state.pos).toFixed(3));
-$('applyLoop').onclick = () => applyLoop({ t: $('a').valueAsNumber, end: $('b').valueAsNumber });
+$('applyLoop').onclick = () => {
+  const range = $('barRange').hidden ? { t: $('a').valueAsNumber, end: $('b').valueAsNumber } : barLoop();
+  if (range) applyLoop(range);
+};
 for (const id of ['guitar', 'sing'])
   $(id).onclick = () => {
     pause();
@@ -977,7 +1022,16 @@ for (const range of $('practiceMix').querySelectorAll('input')) {
   };
   range.oninput();
 }
+function showMix(mix) {
+  $('mixPanel').hidden = !mix;
+  $('setupPanel').hidden = mix;
+  pressed('mixTab', mix);
+  pressed('setupTab', !mix);
+}
+$('mixTab').onclick = () => showMix(true);
+$('setupTab').onclick = () => showMix(false);
 $('settings').onclick = () => {
+  showMix(true);
   $('monitorRow').hidden = $('monitorHelp').hidden = state.voice;
   $('monitorVol').disabled = !canMonitor();
   if ($('monitorVol').disabled) muteMonitor();
@@ -988,6 +1042,8 @@ $('settings').onclick = () => {
   modal('settingsDlg');
 };
 $('volume').oninput = () => {
+  const percent = Math.round(+$('volume').value * 100);
+  $('volume').nextElementSibling.textContent = percent ? percent + '%' : 'Off';
   if (audio.master) audio.master.gain.value = +$('volume').value;
 };
 $('transpose').onchange = () => {

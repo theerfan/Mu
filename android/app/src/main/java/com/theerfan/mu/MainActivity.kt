@@ -34,6 +34,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.DisposableEffect
 import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.lifecycleScope
 import com.theerfan.mu.online.SharedLinks
@@ -101,7 +106,14 @@ class MainActivity : ComponentActivity() {
                         popEnterTransition = { fadeIn(tween(200)) },
                         popExitTransition = { slideOutOfContainer(SlideDirection.End, tween(260)) + fadeOut(tween(260)) },
                     ) {
-                        composable("audio") {
+                        // A dialog pauses the underlying entry (releasing its audio) but keeps the
+                        // current run, loop and review in composition until the player comes back.
+                        dialog("audio", dialogProperties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                            val view = LocalView.current
+                            DisposableEffect(view) {
+                                (view.parent as? DialogWindowProvider)?.window?.let { hideSystemBars(it) }
+                                onDispose { hideSystemBars() }
+                            }
                             AudioDevicesScreen(micGranted.value, ::requestMic, onBack = { nav.popBackStack() },
                                 landscape = requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
                                 onLandscape = ::setLandscape)
@@ -155,7 +167,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Real full screen: no status or navigation bar; a swipe from the edge shows them briefly. */
-    private fun hideSystemBars() {
+    private fun hideSystemBars(window: android.view.Window = this.window) {
         if (Build.VERSION.SDK_INT >= 28) window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())

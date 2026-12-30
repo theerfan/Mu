@@ -20,6 +20,10 @@ data class Attempt(
 ) {
     val errors get() = wrong + missed + skipped
     val issues get() = errors + early + late
+
+    // Offer a gentler retry after a difficult take. Always leave the original tempo selectable.
+    val slowerSpeed get() = (speed - 15).coerceAtLeast(40)
+    val suggestedSpeed get() = if (speed > 75 && hits * 4 < total * 3) slowerSpeed.coerceAtLeast(75) else speed
     val details get() = listOf(early to "early", late to "late", wrong to "wrong pitch", missed to "missed", skipped to "skipped")
         .filter { it.first > 0 }.joinToString(" · ") { (n, label) -> "$n $label" }.ifEmpty { "All targets matched" }
     // Shrink very small samples so one missed attack doesn't always win.

@@ -80,11 +80,13 @@ export function practicePanel(panel, parts, focus, retry) {
     if (p.previous) comparison.append(take('Previous', p.previous));
     comparison.append(take('Latest', a));
     const slower = Math.max(40, a.speed - 15);
-    action.textContent = 'Practice ' + p.label + ' · ' + a.speed + '%';
-    action.onclick = () => retry(p, a.speed / 100, false);
-    slow.hidden = a.speed <= 40;
-    slow.textContent = 'Slow to ' + slower + '%';
-    slow.onclick = () => retry(p, slower / 100, false);
+    const speed = a.speed > 75 && a.hits * 4 < a.total * 3 ? Math.max(75, slower) : a.speed;
+    const alternate = speed === a.speed ? slower : a.speed;
+    action.textContent = 'Practice ' + p.label.toLowerCase() + ' at ' + speed + '%';
+    action.onclick = () => retry(p, speed / 100, false);
+    slow.hidden = alternate === speed;
+    slow.textContent = (alternate < speed ? 'Slow to ' : 'Retry at ') + alternate + '%';
+    slow.onclick = () => retry(p, alternate / 100, false);
     context.textContent = 'In context · 100%';
     context.onclick = () => retry(p, 1, true);
     for (const [i, b] of Array.from(strip.children).entries())

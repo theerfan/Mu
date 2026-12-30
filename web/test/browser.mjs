@@ -88,6 +88,8 @@ try {
   assert.equal(await page.locator('#seek').inputValue(), '0');
   await click('settings');
   assert.equal(await page.locator('#monitorVol').isDisabled(), true);
+  await fill('volume', 0.55);
+  assert.equal(await page.locator('#volume + output').textContent(), '55%');
   for (const [id, level] of [['bandVol', 12], ['guideVol', 0], ['beatVol', 15]]) {
     await fill(id, level);
     assert.equal(await page.locator('#' + id + ' + output').textContent(), level ? level + '%' : 'Off');
@@ -104,9 +106,22 @@ try {
   await click('speed');
   await page.locator('#sections button').nth(1).click();
   await wait('bpm', '120 BPM');
+  await click('loopSection');
+  assert.equal(await page.locator('#loop').getAttribute('aria-pressed'), 'true');
+  await click('clearLoop');
   await click('next');
   assert.equal(await page.locator('#seek').inputValue(), '6.333');
   await click('loop');
+  await click('byBar');
+  await fill('firstBar', 3);
+  await fill('lastBar', 2);
+  assert.ok(await page.locator('#applyLoop').isDisabled());
+  await fill('lastBar', 3);
+  await click('applyLoop');
+  assert.equal(await page.locator('#seek').inputValue(), '5.333');
+  await click('loop');
+  assert.equal(await page.locator('#lastBar').inputValue(), '3');
+  await click('byTime');
   await fill('a', 5.333);
   await fill('b', 5.85);
   await click('applyLoop');
@@ -248,6 +263,7 @@ try {
   await close();
   await click('slower');
   await click('loop');
+  assert.ok(await page.locator('#barRange').isHidden());
   await fill('a', 0.3);
   await fill('b', 0.95);
   await click('applyLoop');
@@ -260,6 +276,7 @@ try {
   await click('library');
   await page.locator('#songsDlg .list button').nth(1).click();
   await click('settings');
+  await click('setupTab');
   await page.locator('#recording').setInputFiles(wav);
   await click('done');
   await click('play');

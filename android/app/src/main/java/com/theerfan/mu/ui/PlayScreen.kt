@@ -5,10 +5,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +14,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -46,8 +43,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -55,16 +50,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -91,9 +88,6 @@ import com.theerfan.mu.audio.BackingBuilder
 import com.theerfan.mu.audio.BackingPrefs
 import com.theerfan.mu.audio.BandMode
 import com.theerfan.mu.audio.CalibrationStore
-import com.theerfan.mu.play.Passage
-import com.theerfan.mu.play.PassageResult
-import com.theerfan.mu.play.PracticeBook
 import com.theerfan.mu.audio.GuideMode
 import com.theerfan.mu.audio.NativeAudio
 import com.theerfan.mu.audio.SynthNotes
@@ -102,6 +96,9 @@ import com.theerfan.mu.play.HitTiming
 import com.theerfan.mu.play.Judgement
 import com.theerfan.mu.play.Kind
 import com.theerfan.mu.play.Notes
+import com.theerfan.mu.play.Passage
+import com.theerfan.mu.play.PassageResult
+import com.theerfan.mu.play.PracticeBook
 import com.theerfan.mu.play.ProgressStore
 import com.theerfan.mu.play.Summary
 import com.theerfan.mu.play.feedback
@@ -116,16 +113,16 @@ import com.theerfan.mu.song.SongEvent
 import com.theerfan.mu.song.SongRepository
 import com.theerfan.mu.song.Timing
 import com.theerfan.mu.song.Version
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class Phase { SETUP, TUNING, PLAYING, PAUSED, RESULTS }
 
@@ -146,15 +143,15 @@ fun PlayScreen(repo: SongRepository, songId: String, hasMic: Boolean, requestMic
 private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibrate: () -> Unit) {
     val context = LocalContext.current
     val versions = remember(base) { Arrangements.versions(base) }
-    var versionIdx by remember { mutableIntStateOf(versions.lastIndex) }
+    var versionIdx by rememberSaveable { mutableIntStateOf(versions.lastIndex) }
     val version = versions[versionIdx]
     val song = version.song
     val (ready, error) = rememberAudio(true)
     var phase by remember { mutableStateOf(Phase.SETUP) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    var clickThrough by remember { mutableStateOf(true) }
-    var waitMode by remember { mutableStateOf(false) }
-    var autoSpeedUp by remember { mutableStateOf(false) }   // optional, OFF by default
+    var speed by rememberSaveable { mutableFloatStateOf(1f) }
+    var clickThrough by rememberSaveable { mutableStateOf(true) }
+    var waitMode by rememberSaveable { mutableStateOf(false) }
+    var autoSpeedUp by rememberSaveable { mutableStateOf(false) }   // optional, OFF by default
     var songTime by remember { mutableDoubleStateOf(-10.0) }
     val judged = remember { mutableStateMapOf<Int, Judgement>() }
     var extraCount by remember { mutableIntStateOf(0) }
@@ -354,6 +351,16 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
     fun resetStats() {
         judged.clear(); extraCount = 0; last = null; streak = 0
         summary = null; newBest = false; struggle = 0f; waitingIndex = null; waitHint = null
+    }
+
+    fun startSong() {
+        resetStats()
+        practice = waitMode
+        loop = null
+        focus = null
+        pos = 0.0
+        phase = Phase.SETUP
+        playFrom(0.0)
     }
 
     fun finishRun(completed: Boolean) {
@@ -626,7 +633,14 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
         }
     }
     BackHandler(enabled = phase == Phase.PLAYING) { pausePlaying() }
-    BackHandler(enabled = phase == Phase.PAUSED) { finishRun(completed = false) }
+    BackHandler(enabled = phase == Phase.PAUSED) {
+        if (judged.isEmpty()) {
+            playJob?.cancel()
+            preparing = null
+            NativeAudio.stopAll()
+            phase = Phase.SETUP
+        } else finishRun(completed = false)
+    }
 
     fun closeTuner() {
         if (ready) NativeAudio.stopAll()
@@ -646,12 +660,13 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 autoSpeedUp = autoSpeedUp, onAutoSpeedUp = { autoSpeedUp = it },
                 ready = ready, error = error ?: backingError,
                 speakerTip = clickThrough && clickVol > 0f && route.speaker && bandMode == BandMode.OFF && guideMode == GuideMode.OFF,
-                calibrated = calibrated, routeLabel = route.label,
-                onBack = onBack, onCalibrate = onCalibrate, onTune = { phase = Phase.TUNING },
-                onStart = {
-                    resetStats(); practice = waitMode; loop = null; focus = null; pos = 0.0
-                    playFrom(0.0)
+                calibrated = calibrated, routeLabel = when {
+                    route.sparkDirect -> "Spark GO · USB"
+                    route.loopback -> "Mic → Speaker"
+                    else -> route.label
                 },
+                onBack = onBack, onCalibrate = onCalibrate, onTune = { phase = Phase.TUNING },
+                onStart = ::startSong,
                 preparing = preparing,
                 backing = {
                     BackingCard(bandMode, { bandMode = it; bprefs.set(songId, band = it) }, guideMode, { guideMode = it; bprefs.set(songId, guide = it) },
@@ -662,8 +677,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 overview = { SongMinimap(song, times, -1.0, grid.end / speed, emptyMap(), it) },
             ) { mod ->
                 Box(mod) {
-                    AirBackground(0, 0f, 0.0, Modifier.matchParentSize())
-                    Highway(song, speed.toDouble(), times, beats, grid, (times.firstOrNull() ?: 0.0) - 0.15, emptyMap(), Modifier.matchParentSize())
+                    StageBackground(0, 0f, Modifier.matchParentSize())
+                    Highway(song, speed.toDouble(), times, beats, grid, (times.firstOrNull() ?: 0.0) - 0.15, emptyMap(), Modifier.matchParentSize(), preview = true)
                 }
             }
         }
@@ -695,7 +710,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                 score = liveScore, streak = streak, mistakes = liveMistakes, struggle = struggle,
                 waitMode = waitMode, isWaiting = waitingIndex != null, onSkipWait = { skipRequested = true },
                 liveFeedback = liveBanner,
-                onPause = ::pausePlaying,
+                onPause = ::pausePlaying, onResume = { playFrom(pos) },
                 minimap = {
                     ScrubMinimap(song, times, shown, grid.end / speed, judged, loop?.let { l -> l.start / speed..l.endInclusive / speed },
                         onSeek = { seek(it) },
@@ -723,7 +738,16 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                         loop = loop, onLoop = { l -> focus = null; loop = l; if (l != null) { practice = true; pos = l.start; songTime = pos / speed } },
                         mix = {
                             Column {
-                                Text("MIX", style = OverlineStyle)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("MIX", style = OverlineStyle, modifier = Modifier.weight(1f))
+                                    LocalOpenAudio.current?.let { open ->
+                                        TextButton(onClick = open) {
+                                            WaveGlyph(Modifier.size(18.dp), MuColors.primary)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (route.sparkDirect) "Spark GO · Audio" else "Audio", color = MuColors.primary)
+                                        }
+                                    }
+                                }
                                 MixLevel("Backing", bandGain()) {
                                     if (bandMode == BandMode.OFF && it > 0f) bandMode = BandMode.SYNTH
                                     bandVol = it
@@ -735,7 +759,7 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                                         NativeAudio.setMonitorGain(it)
                                     }
                                 }
-                                MixLevel(if (guideMode == GuideMode.AUTO) "Guide (auto)" else "Note guide",
+                                MixLevel(if (guideMode == GuideMode.AUTO && guideVol > 0f) "Guide (auto)" else "Note guide",
                                     if (guideMode == GuideMode.OFF) 0f else guideVol) {
                                     if (guideMode == GuideMode.OFF && it > 0f) guideMode = GuideMode.ALWAYS
                                     guideVol = it
@@ -744,14 +768,14 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
                                 MixLevel("Metronome", clickVol) { clickVol = it; bprefs.setMetronome(it) }
                                 Text(when {
                                     !canMonitor -> "My guitar needs a USB or wired input and headphones."
-                                    route.sparkDirect -> "The GO knob sets your direct guitar. My guitar adds a USB copy. Leave it off if you hear an echo."
+                                    route.sparkDirect -> "My guitar adds USB monitoring. For direct sound only, turn it off and use the Spark GO knob."
                                     else -> "My guitar sends your live input to headphones. Leave it off if your amp already plays it."
                                 }, color = MuColors.textDim, fontSize = 13.sp, lineHeight = 17.sp)
                             }
                         },
                         onResume = { playFrom(pos) },
                         onRestart = { resetStats(); practice = loop != null || waitMode; pos = loop?.start ?: 0.0; playFrom(pos) },
-                        onFinish = { finishRun(completed = false) }, onQuit = onBack, preparing = preparing, audioError = error ?: backingError,
+                        onFinish = if (judged.isEmpty()) null else ({ finishRun(completed = false) }), onQuit = onBack, preparing = preparing, audioError = error ?: backingError,
                     )
                 },
             ) {
@@ -759,7 +783,8 @@ private fun PlayContent(base: Song, songId: String, onBack: () -> Unit, onCalibr
             }
         }
         Phase.RESULTS -> MuScreen {
-            Results(summary, finished, practice, newBest, onRetry = { phase = Phase.SETUP }, onBack = onBack) {
+            Results(summary, finished, practice, newBest, ready && preparing == null,
+                onRetry = ::startSong, onSetup = { phase = Phase.SETUP }, onBack = onBack) {
                 PracticeCard(reviews, focus, ready, preparing, error ?: backingError) { part, tempo, context ->
                     resetStats()
                     focus = part
@@ -806,139 +831,160 @@ private fun ColumnScope.Setup(
     overview: @Composable (Modifier) -> Unit,
     preview: @Composable (Modifier) -> Unit,
 ) {
-    MuTopBar("", onBack) {
+    var panel by rememberSaveable { mutableStateOf("Preview") }
+    MuTopBar("Practice", onBack) {
         TextButton(onClick = onTune, enabled = preparing == null) {
-            Text("Tune for song", color = MuColors.cyan, fontWeight = FontWeight.Bold)
+            Text("Tune", color = MuColors.cyan, fontWeight = FontWeight.Bold)
         }
     }
-    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val controls = @Composable { compact: Boolean ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SongCover(song.title, size = 92.dp)
-            Spacer(Modifier.width(16.dp))
+            SongCover(song.title, size = if (compact) 46.dp else 56.dp)
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(song.title, style = MaterialTheme.typography.headlineSmall, color = MuColors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(song.artist.ifEmpty { "Mu originals" }, color = MuColors.textDim)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pill(durationText(song.endTime))
-                    Pill("${song.events.size} notes")
-                    bests[selected]?.let { Pill("Best ${it.pct}%", MuColors.star, MuColors.star.copy(alpha = 0.14f)) }
-                }
-                if (song.requiresSetupNote) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (song.capo > 0) Pill("Capo fret ${song.capo}", MuColors.cyan, MuColors.cyan.copy(alpha = 0.18f))
-                        if (!song.isStandardTuning) Pill("Tuning: ${song.tuningLabel}", MuColors.orange, MuColors.orange.copy(alpha = 0.18f))
-                    }
-                }
+                Text(song.title, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MuColors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!compact) Text("${song.artist.ifBlank { "Mu originals" }}  ·  ${durationText(song.endTime)}", color = MuColors.textDim, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val tuning = listOfNotNull(durationText(song.endTime).takeIf { compact }, song.tuningLabel, "Capo ${song.capo}".takeIf { song.capo > 0 }, "${song.events.size} notes")
+                Text(tuning.joinToString("  ·  "), color = if (song.requiresSetupNote) MuColors.cyan else MuColors.textDim, fontSize = 13.sp)
             }
-        }
-        if (song.requiresSetupNote) {
-            val parts = buildList {
-                if (song.capo > 0) add("Place a capo on fret ${song.capo}")
-                if (!song.isStandardTuning) add("Tune to ${song.tuningLabel} (${song.stringLabels().reversed().joinToString(" ")})")
-            }
-            Banner(parts.joinToString(" · ") + ". Pitch scoring expects this setup.", if (song.capo > 0) MuColors.cyan else MuColors.orange)
         }
         VersionPicker(versions, selected, bests, onSelect)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            preview(Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(24.dp)))
-            overview(Modifier.fillMaxWidth().height(36.dp))
-        }
-        HardnessCard(versions[selected].profile)
-
-        MuCard(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(MuColors.accent) { TempoGlyph(Modifier.size(22.dp), Color.White) }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Tempo", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
-                    Text("%d bpm".format((song.tempoMap.first().bpm * speed).roundToInt()), color = MuColors.textMuted, fontSize = 13.sp)
-                }
-                Text("${(speed * 100).roundToInt()}%", color = MuColors.text, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        MuCard(Modifier.fillMaxWidth(), padding = if (compact) 7.dp else 10.dp, shape = RoundedCornerShape(18.dp)) {
+            val slider = @Composable { mod: Modifier ->
+                StudioSlider(speed, { onSpeed((it * 20).roundToInt() / 20f) }, "Tempo", mod.height(39.dp), range = .4f..1.5f, steps = 21)
             }
-            Slider(value = speed, onValueChange = { onSpeed((it * 20).roundToInt() / 20f) }, valueRange = 0.4f..1.5f, steps = 21,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = MuColors.accent, inactiveTrackColor = Color(0x22FFFFFF),
-                    activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (p in listOf(0.5f, 0.75f, 0.9f, 1f)) {
-                    val sel = abs(speed - p) < 0.01f
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (sel) MuColors.accent else Color(0x14FFFFFF))
-                        .clickable { onSpeed(p) }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                        Text("${(p * 100).roundToInt()}%", color = if (sel) Color.White else MuColors.textDim, fontWeight = FontWeight.Black, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!compact) Text("Tempo", color = MuColors.text, fontWeight = FontWeight.Bold)
+                Text("${(song.tempoMap.first().bpm * speed).roundToInt()} bpm", color = MuColors.textDim, fontSize = 13.sp)
+                if (compact) slider(Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
+                Text("${(speed * 100).roundToInt()}%", color = MuColors.primary, fontSize = 19.sp, fontWeight = FontWeight.Black)
+            }
+            if (!compact) slider(Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (p in listOf(.5f, .75f, .9f, 1f)) {
+                    val sel = abs(speed - p) < .01f
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (sel) MuColors.primary.copy(.17f) else Color(0x14FFFFFF))
+                        .clickable { onSpeed(p) }.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text("${(p * 100).roundToInt()}%", color = if (sel) MuColors.primary else MuColors.textDim, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
         }
-        MuCard(Modifier.fillMaxWidth()) {
-            Text("PRACTICE OPTIONS", style = OverlineStyle)
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Wait Mode", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
-                    Text("Pauses at each note or chord until you play it", color = MuColors.textMuted, fontSize = 13.sp)
-                }
-                Switch(checked = waitMode, onCheckedChange = onWaitMode, colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.cyan, checkedBorderColor = Color.Transparent,
-                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Auto speed-up in loops", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
-                    Text("Optional: +5% tempo after each clean loop (≥85%)", color = MuColors.textMuted, fontSize = 13.sp)
-                }
-                Switch(checked = autoSpeedUp, onCheckedChange = onAutoSpeedUp, colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
-                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Metronome", style = MaterialTheme.typography.titleMedium, color = MuColors.text)
-                    Text("Keep the beat going after the count-in", color = MuColors.textMuted, fontSize = 13.sp)
-                }
-                Switch(checked = clickThrough, onCheckedChange = onClick, colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White, checkedTrackColor = MuColors.primary, checkedBorderColor = Color.Transparent,
-                    uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
-            }
-            MixLevel(if (clickThrough) "Beat volume" else "Count-in", clickVol, onLevel = onClickVol)
-        }
-        backing()
-        if (speakerTip) Banner("The mic also hears speaker clicks. Headphones give cleaner scoring.", MuColors.cyan)
-        if (!calibrated) Banner("Not calibrated for $routeLabel: timing may be off by tens of ms.", MuColors.ok, action = "Calibrate", onAction = onCalibrate)
     }
-    if (error != null) Banner(error, MuColors.wrong)
+    val tabs = @Composable { Segmented(listOf("Preview", "Backing", "Options"), panel, { it }) { panel = it } }
+    val options = @Composable { compact: Boolean ->
+        when (panel) {
+            "Preview" -> {
+                preview(Modifier.fillMaxWidth().height(if (compact) 120.dp else 146.dp).clip(RoundedCornerShape(16.dp)))
+                overview(Modifier.fillMaxWidth().height(32.dp))
+                if (song.requiresSetupNote) {
+                    val parts = buildList {
+                        if (!song.isStandardTuning) add("Tune to ${song.tuningLabel} (${song.stringLabels().reversed().joinToString(" ")})")
+                        if (song.capo > 0) add("Place a capo on fret ${song.capo}")
+                    }
+                    Banner(parts.joinToString(" · "), MuColors.cyan)
+                }
+                Text(versions[selected].level.blurb, color = MuColors.textDim, fontSize = 13.sp, lineHeight = 16.sp)
+                HardnessCard(versions[selected].profile)
+            }
+            "Backing" -> backing()
+            "Options" -> {
+                MuCard(Modifier.fillMaxWidth(), padding = 14.dp, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PracticeToggle("Auto speed-up", "Add 5% after a clean loop (85% or better)", autoSpeedUp, onAutoSpeedUp)
+                    PracticeToggle("Metronome", "Keep time after the count-in", clickThrough, onClick)
+                    MixLevel(if (clickThrough) "Beat volume" else "Count-in", clickVol, onLevel = onClickVol)
+                    if (speakerTip) Banner("Use headphones to keep clicks out of the mic.", MuColors.cyan)
+                    TextButton(onClick = onCalibrate) { Text(if (calibrated) "Recalibrate timing" else "Calibrate timing") }
+                }
+            }
+        }
+    }
     val openAudio = LocalOpenAudio.current
     val checkAudio = !ready && error != null && openAudio != null
-    ChunkyButton(
-        preparing ?: if (ready) "Start" else if (checkAudio) "Check audio" else "Starting audio…",
-        if (checkAudio) openAudio ?: onStart else onStart, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        icon = Icons.Filled.PlayArrow, enabled = (ready || checkAudio) && preparing == null, height = 54.dp,
-    )
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+        val wide = maxWidth >= 600.dp
+        val compact = maxHeight < 331.dp
+        val start = @Composable {
+            ChunkyButton(preparing ?: if (ready) "Start" else if (checkAudio) "Check audio" else "Starting audio…",
+                if (checkAudio) openAudio ?: onStart else onStart, Modifier.fillMaxWidth(),
+                icon = Icons.Filled.PlayArrow, enabled = (ready || checkAudio) && preparing == null, height = 50.dp)
+        }
+        Column {
+            if (wide) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    PracticePane(Modifier.weight(.94f)) { controls(compact) }
+                    Column(Modifier.weight(1.06f)) {
+                        // Keep the selector accessible after scrolling through an option's details.
+                        tabs()
+                        Spacer(Modifier.height(8.dp))
+                        key(panel) { PracticePane(Modifier.fillMaxWidth()) { options(compact) } }
+                    }
+                }
+            } else {
+                PracticePane(Modifier.weight(1f)) {
+                    controls(false)
+                    PracticeToggle("Wait Mode", "Wait for each correct note or chord", waitMode, onWaitMode)
+                    tabs()
+                    options(false)
+                    if (ready && !calibrated) Banner("Calibrate timing for $routeLabel.", MuColors.star, action = "Calibrate", onAction = onCalibrate)
+                }
+            }
+            if (error != null) Banner(error, MuColors.wrong)
+            Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (wide) {
+                    Box(Modifier.weight(.94f)) { PracticeToggle("Wait Mode", "Wait for each correct note or chord", waitMode, onWaitMode) }
+                    Row(Modifier.weight(1.06f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (ready) {
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(onClick = onCalibrate).padding(vertical = 4.dp)) {
+                                Text(routeLabel, color = MuColors.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (calibrated) "Calibrated" else "Calibrate timing", fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                                    color = if (calibrated) MuColors.primary else MuColors.star)
+                            }
+                        }
+                        Box(Modifier.weight(1.25f)) { start() }
+                    }
+                } else start()
+            }
+        }
+    }
+}
+
+@Composable
+private fun PracticePane(modifier: Modifier, content: @Composable () -> Unit) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        content()
+    }
+}
+
+@Composable
+private fun PracticeToggle(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold, color = MuColors.text, fontSize = 15.sp)
+            Text(hint, color = MuColors.textDim, fontSize = 12.sp, lineHeight = 15.sp)
+        }
+        Switch(checked, onChange, colors = SwitchDefaults.colors(checkedThumbColor = MuColors.onPrimary, checkedTrackColor = MuColors.primary,
+            uncheckedThumbColor = MuColors.textMuted, uncheckedTrackColor = MuColors.surfaceHi, uncheckedBorderColor = MuColors.stroke))
+    }
 }
 
 @Composable
 private fun VersionPicker(versions: List<Version>, selected: Int, bests: List<ProgressStore.Best?>, onSelect: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeader("Version", trailing = "${versions.size} of 3")
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            versions.forEachIndexed { i, v ->
-                val sel = i == selected
-                val c = levelColor(v.profile.level)
-                Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                    .background(if (sel) c.copy(alpha = 0.13f) else MuColors.surface)
-                    .border(if (sel) 2.dp else 1.dp, if (sel) c else MuColors.stroke, RoundedCornerShape(18.dp))
-                    .clickable { onSelect(i) }.padding(12.dp)) {
-                    Text(v.level.title, style = MaterialTheme.typography.titleSmall, color = MuColors.text, maxLines = 1)
-                    Text("Level ${v.profile.level}", color = c, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Stars(bests[i]?.stars ?: 0, size = 14.dp)
-                }
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        versions.forEachIndexed { i, v ->
+            val sel = i == selected
+            val c = levelColor(v.profile.level)
+            val shape = RoundedCornerShape(13.dp)
+            Column(Modifier.weight(1f).fillMaxHeight().clip(shape)
+                .background(if (sel) c.copy(alpha = .13f) else MuColors.surface)
+                .border(1.dp, if (sel) c else MuColors.stroke, shape)
+                .clickable { onSelect(i) }.padding(vertical = 7.dp, horizontal = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(v.level.title, color = if (sel) c else MuColors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val best = bests[i]?.pct
+                Text(if (best == null) "Level ${v.profile.level}" else "Lv ${v.profile.level} · $best%", color = MuColors.textDim, fontSize = 12.sp)
             }
         }
-        Text(versions[selected].level.blurb, color = MuColors.textDim, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -1007,8 +1053,8 @@ private fun BackingCard(
                 Text("%.1f s".format(recStart), color = MuColors.text, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 10.dp))
                 Nudge("+") { onRecStart(((recStart + 0.1f) * 10).roundToInt() / 10f) }
             }
-            Slider(recStart.coerceIn(-5f, 60f), { onRecStart((it * 10).roundToInt() / 10f) }, valueRange = -5f..60f,
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = MuColors.primary, inactiveTrackColor = Color(0x22FFFFFF)))
+            StudioSlider(recStart.coerceIn(-5f, 60f), { onRecStart((it * 10).roundToInt() / 10f) },
+                "Recording start", Modifier.fillMaxWidth(), range = -5f..60f)
             Text("Where the first note of the tab falls in the recording. The recording slows down with the tempo, keeping its pitch.",
                 color = MuColors.textMuted, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
@@ -1020,16 +1066,15 @@ private fun BackingCard(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Volume", color = MuColors.textDim, modifier = Modifier.width(72.dp))
-                Slider(volume, onVolume, Modifier.weight(1f), valueRange = 0f..1f,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = MuColors.primary, inactiveTrackColor = Color(0x22FFFFFF)))
+                StudioSlider(volume, onVolume, "Backing volume", Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(10.dp))
         Text("GUIDE", style = OverlineStyle)
         Spacer(Modifier.height(6.dp))
-        Segmented(GuideMode.entries, guide, { it.label }, onGuide)
+        Segmented(GuideMode.entries, guide, { if (it == GuideMode.AUTO) "Auto" else it.label }, onGuide)
         Spacer(Modifier.height(6.dp))
-        Text("The guide plays your part softly. \"When I fall behind\" brings it in after misses and fades it out as you catch up.",
+        Text("Auto plays your part softly after misses and fades out as you catch up.",
             color = MuColors.textMuted, fontSize = 12.sp)
         if (speaker && (band != BandMode.OFF || guide != GuideMode.OFF)) {
             Spacer(Modifier.height(10.dp))
@@ -1083,12 +1128,12 @@ private fun Playing(
     score: Int, streak: Int, mistakes: Int, struggle: Float,
     waitMode: Boolean, isWaiting: Boolean, onSkipWait: () -> Unit,
     liveFeedback: Pair<String, Color>?,
-    onPause: () -> Unit, minimap: @Composable (Modifier) -> Unit, pausePanel: @Composable () -> Unit,
+    onPause: () -> Unit, onResume: () -> Unit, minimap: @Composable (Modifier) -> Unit, pausePanel: @Composable () -> Unit,
     highway: @Composable (Modifier) -> Unit,
 ) {
     val safe = WindowInsets.safeDrawing
     Box(Modifier.fillMaxSize()) {
-        AirBackground(streak, struggle, songTime, Modifier.matchParentSize())
+        StageBackground(streak, struggle, Modifier.matchParentSize())
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().weight(1f)) stage@{
                 if (paused) {
@@ -1099,7 +1144,6 @@ private fun Playing(
                 Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onPause() } }) {
                     highway(Modifier.fillMaxSize())
                 }
-                if (preparing == null && !isWaiting && songTime < runStart && countdown != null) CountIn(countdown, songTime)
                 if (preparing != null) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 3.dp)
@@ -1107,61 +1151,35 @@ private fun Playing(
                         Text(preparing, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
-                // Top-left: Streak badge + optional Wait / Capo pills
-                Row(
-                    Modifier.align(Alignment.TopStart)
-                        .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
-                        .padding(start = 12.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    StreakBadge(streak)
-                    if (waitMode) Pill("WAIT", MuColors.cyan, Color(0xCC121418))
-                    if (song.capo > 0) Pill("CAPO ${song.capo}", Color(0xFFE7FF8A), Color(0xCC121418))
-                }
-                // Top-center: Real-time live feedback pill (timing, wrong note, missing/extra chord note, Wait Mode prompt + Skip)
-                if (liveFeedback != null && (isWaiting || songTime >= runStart - 0.1)) {
-                    Row(
-                        Modifier.align(Alignment.TopCenter)
-                            .windowInsetsPadding(safe.only(WindowInsetsSides.Top))
-                            .padding(top = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            Modifier.clip(RoundedCornerShape(50))
-                                .background(Color(0xDD121418))
-                                .border(1.5.dp, liveFeedback.second.copy(alpha = 0.85f), RoundedCornerShape(50))
-                                .padding(horizontal = 16.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(liveFeedback.second))
-                            Spacer(Modifier.width(8.dp))
-                            Text(liveFeedback.first, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (isWaiting) {
-                            Box(
-                                Modifier.clip(RoundedCornerShape(50))
-                                    .background(Color(0xDD242830))
-                                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                                    .clickable(onClick = onSkipWait)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                Text("SKIP", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp, letterSpacing = 0.8.sp)
-                            }
+                BoxWithConstraints(Modifier.fillMaxWidth()
+                    .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    val stacked = maxWidth < 570.dp
+                    val showWait = waitMode && (maxWidth > 395.dp || song.capo == 0)
+                    val fullSlider = maxWidth >= 756.dp
+                    val showTempo = fullSlider || maxWidth >= 640.dp || (stacked && maxWidth >= 370.dp && song.capo == 0)
+                    val prompt = @Composable {
+                        if (preparing == null && !isWaiting && songTime < runStart && countdown != null) {
+                            CountIn(countdown, songTime)
+                        } else if (liveFeedback != null && (isWaiting || songTime >= runStart)) {
+                            LivePrompt(liveFeedback, isWaiting, onSkipWait)
                         }
                     }
-                }
-                // Top-right: Live tempo slider + labeled score/mistakes readout
-                Row(
-                    Modifier.align(Alignment.TopEnd)
-                        .windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                        .padding(end = 12.dp, top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TempoSlider(speed, onSpeed)
-                    Spacer(Modifier.width(12.dp))
-                    ScoreReadout(score, mistakes)
+                    Column {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StreakBadge(streak)
+                            if (showWait) Pill("WAIT", MuColors.cyan, Color(0xCC121418))
+                            if (song.capo > 0) Pill("CAPO ${song.capo}", MuColors.star, Color(0xCC121418))
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                if (!stacked) prompt()
+                            }
+                            if (showTempo) TempoSlider(speed, onSpeed, compact = !fullSlider)
+                            else Text("${(speed * 100).roundToInt()}%", color = MuColors.textDim, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            ScoreReadout(score, mistakes)
+                        }
+                        if (stacked) Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) { prompt() }
+                    }
                 }
             }
             Row(
@@ -1170,9 +1188,11 @@ private fun Playing(
                     .padding(start = 4.dp, end = 14.dp, top = 2.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (paused) Spacer(Modifier.width(12.dp))
-                else Box(Modifier.size(44.dp).clickable(onClick = onPause), contentAlignment = Alignment.Center) {
-                    PauseGlyph(Modifier.size(18.dp), Color.White)
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !paused || preparing == null,
+                    onClickLabel = if (paused) "Resume" else "Pause", onClick = if (paused) onResume else onPause),
+                    contentAlignment = Alignment.Center) {
+                    if (paused) Icon(Icons.Filled.PlayArrow, "Resume", tint = MuColors.primary)
+                    else PauseGlyph(Modifier.size(18.dp), Color.White)
                 }
                 minimap(Modifier.weight(1f).height(40.dp))
             }
@@ -1184,21 +1204,21 @@ private fun Playing(
 private fun StreakBadge(streak: Int, modifier: Modifier = Modifier) {
     val fill = streakFill(streak)
     Column(
-        modifier.width(74.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xDD232E17)).padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier.width(74.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x99213231)).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("$streak", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
-        Text("STREAK", color = Color(0xFFC6EE78), fontWeight = FontWeight.ExtraBold, fontSize = 8.sp, letterSpacing = 1.sp)
+        Text("STREAK", color = MuColors.primary, fontWeight = FontWeight.ExtraBold, fontSize = 8.sp, letterSpacing = 1.sp)
         Spacer(Modifier.height(3.dp))
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Color(0xFF151E0D))) {
-            if (fill > 0f) Box(Modifier.fillMaxWidth(fill).height(4.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC6EE78)))
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Color(0xFF11191B))) {
+            if (fill > 0f) Box(Modifier.fillMaxWidth(fill).height(4.dp).clip(RoundedCornerShape(50)).background(MuColors.primary))
         }
     }
 }
 
 /** Tempo, live, beside the score. The new speed applies when the finger lifts, so a drag doesn't restart audio every tick. */
 @Composable
-private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit) {
+private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit, compact: Boolean) {
     val commit by rememberUpdatedState(onSpeed)
     var dragging by remember { mutableStateOf(false) }
     var drag by remember { mutableFloatStateOf(speed) }
@@ -1215,7 +1235,7 @@ private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Canvas(
-            Modifier.width(136.dp).height(36.dp).pointerInput(Unit) {
+            Modifier.width(if (compact) 86.dp else 136.dp).height(42.dp).pointerInput(Unit) {
                 fun at(x: Float): Float {
                     val pad = 12.dp.toPx()
                     val t = ((x - pad) / (size.width - pad * 2f)).coerceIn(0f, 1f)
@@ -1250,12 +1270,12 @@ private fun TempoSlider(speed: Float, onSpeed: (Float) -> Unit) {
             val radius = CornerRadius(trackH / 2f, trackH / 2f)
             drawRoundRect(Color.White.copy(alpha = 0.45f), Offset(pad, cy - trackH / 2f), Size(size.width - pad * 2f, trackH), radius)
             if (x > pad + 1f) {
-                drawRoundRect(Color(0xFF243018), Offset(pad, cy - trackH / 2f), Size(x - pad, trackH), radius)
+                drawRoundRect(MuColors.primary, Offset(pad, cy - trackH / 2f), Size(x - pad, trackH), radius)
             }
             val knob = 11.dp.toPx()
             drawCircle(Color.Black.copy(alpha = 0.22f), knob, Offset(x, cy + 1.2.dp.toPx()))
             drawCircle(Color.White, knob, Offset(x, cy))
-            drawCircle(Color(0xFF243018), 4.5.dp.toPx(), Offset(x, cy))
+            drawCircle(MuColors.primary, 4.5.dp.toPx(), Offset(x, cy))
         }
     }
 }
@@ -1280,108 +1300,121 @@ private fun CountIn(countdown: Timing.Countdown, songTime: Double) {
     val remaining = countdown.remaining(songTime)
     val n = ceil(remaining).toInt().coerceAtLeast(1)
     val frac = (remaining - (n - 1)).toFloat().coerceIn(0f, 1f)   // 1 right on the click, → 0
-    Box(Modifier.fillMaxSize().padding(top = 6.dp), contentAlignment = Alignment.TopCenter) {
-        Text(
-            "$n",
-            color = Color.White,
-            fontSize = 72.sp,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.padding(top = 2.dp).scale(0.86f + 0.2f * frac),
-            style = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.30f), Offset(0f, 3f), 12f)),
-        )
+    Ring(frac, MuColors.primary, Modifier.size(52.dp), stroke = 3.dp) {
+        Text("$n", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Black, modifier = Modifier.scale(.92f + .15f * frac))
+    }
+}
+
+@Composable
+private fun LivePrompt(feedback: Pair<String, Color>, waiting: Boolean, onSkip: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val shape = RoundedCornerShape(16.dp)
+        Text(feedback.first, color = MuColors.text, fontWeight = FontWeight.Bold,
+            fontSize = 15.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f, fill = false).clip(shape).background(Color(0xEC121418))
+                .border(1.dp, feedback.second, shape).padding(horizontal = 12.dp, vertical = 7.dp))
+        if (waiting) TextButton(onClick = onSkip) { Text("Skip", color = MuColors.cyan, fontWeight = FontWeight.Bold) }
     }
 }
 
 // ---------------------------------------------------------------- results
 
 @Composable
-private fun Results(s: Summary?, finished: Boolean, practice: Boolean, newBest: Boolean, onRetry: () -> Unit, onBack: () -> Unit, review: @Composable () -> Unit) {
-    MuTopBar("", onBack)
-    if (s == null) { Text("No result", Modifier.padding(20.dp), color = MuColors.textDim); return }
+private fun Results(
+    s: Summary?, finished: Boolean, practice: Boolean, newBest: Boolean, ready: Boolean,
+    onRetry: () -> Unit, onSetup: () -> Unit, onBack: () -> Unit, review: @Composable () -> Unit,
+) {
+    MuTopBar(if (practice) "Practice results" else if (finished) "Song results" else "Partial results", onBack)
+    if (s == null || s.total == 0) {
+        Text("No notes scored yet", Modifier.padding(20.dp), color = MuColors.textDim)
+        ChunkyButton("Song setup", onSetup, Modifier.fillMaxWidth().padding(16.dp))
+        return
+    }
     val earned = stars(s.score, s.maxScore)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(
-            if (practice) "Practice run" else if (!finished) "Stopped early" else when (earned) { 3 -> "Amazing!"; 2 -> "Great job!"; 1 -> "Nice work!"; else -> "Keep practicing!" },
-            style = MaterialTheme.typography.displaySmall, color = MuColors.text, textAlign = TextAlign.Center,
-        )
-        if (s.total > 0 && s.miss == s.total) {
-            LocalOpenAudio.current?.let { open ->
-                Banner("Every note was missed. Pick a string and check the input meter in Audio.",
-                    MuColors.cyan, action = "Check audio", onAction = open)
-            }
-        }
-        review()
-        BigStars(earned)
-        val shown = remember { Animatable(0f) }
-        LaunchedEffect(s) { shown.animateTo(s.score.toFloat(), tween(1300)) }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("%,d".format(shown.value.roundToInt()), color = MuColors.text, fontSize = 56.sp, fontWeight = FontWeight.Black)
-            Text("of %,d points".format(s.maxScore), color = MuColors.textMuted)
-        }
-        if (newBest) Pill("NEW PERSONAL BEST", MuColors.star, MuColors.star.copy(alpha = 0.16f), icon = Icons.Filled.Star)
-
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MuCard(Modifier.weight(1f).fillMaxHeight(), padding = 14.dp, verticalArrangement = Arrangement.Center) {
-                Ring(s.accuracyPct / 100f, MuColors.primary, Modifier.size(72.dp).align(Alignment.CenterHorizontally), stroke = 8.dp) {
-                    Text("%.0f%%".format(s.accuracyPct), color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 18.sp)
+    val scorecard = @Composable {
+        MuCard(Modifier.fillMaxWidth(), padding = 16.dp, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Ring(s.accuracyPct / 100f, MuColors.primary, Modifier.size(88.dp), stroke = 7.dp) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("%.0f%%".format(s.accuracyPct), color = MuColors.text, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                        Text("Accuracy", fontSize = 12.sp, color = MuColors.textDim)
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("ACCURACY", style = OverlineStyle, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Column(Modifier.weight(1f)) {
+                    Stars(earned, size = 26.dp)
+                    Text("%,d".format(s.score), color = MuColors.text, fontSize = 32.sp, fontWeight = FontWeight.Black)
+                    Text("of %,d points".format(s.maxScore), color = MuColors.textDim, fontSize = 13.sp)
+                }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatTile("Best streak", "${s.bestStreak}", Modifier.fillMaxWidth(), MuColors.orange)
-                if (s.chordTotal > 0) StatTile("Clean chords", "${s.chordHits}/${s.chordTotal}", Modifier.fillMaxWidth(), MuColors.cyan)
-                else StatTile("Notes hit", "${s.hits}/${s.total}", Modifier.fillMaxWidth(), MuColors.cyan)
+            if (newBest) Pill("Personal best", MuColors.star, MuColors.star.copy(alpha = .16f), icon = Icons.Filled.Star)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                ResultStat("Hits", "${s.hits}/${s.total}")
+                if (s.chordTotal > 0) ResultStat("Clean chords", "${s.chordHits}/${s.chordTotal}")
+                ResultStat("Best streak", "${s.bestStreak}")
             }
-        }
-
-        MuCard(Modifier.fillMaxWidth()) {
-            Text("BREAKDOWN", style = OverlineStyle)
-            Spacer(Modifier.height(12.dp))
-            val parts = listOf(
-                Triple("Perfect", s.perfect, MuColors.perfect), Triple("Good", s.good, MuColors.good), Triple("OK", s.ok, MuColors.ok),
-                Triple("Octave off", s.partial, MuColors.partial), Triple("Wrong / unclear", s.wrong, MuColors.wrong), Triple("Missed", s.miss, MuColors.miss),
-            ) + listOf(Triple("Matched in Wait", s.matched, MuColors.perfect), Triple("Skipped", s.skipped, MuColors.textMuted))
-                .filter { it.second > 0 }
-            Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(Color(0x14FFFFFF))) {
-                for ((_, n, c) in parts) if (n > 0) Box(Modifier.weight(n.toFloat()).fillMaxSize().background(c))
-            }
-            Spacer(Modifier.height(12.dp))
-            for ((label, n, c) in parts) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(c))
-                Spacer(Modifier.width(10.dp))
-                Text(label, color = MuColors.textDim, modifier = Modifier.weight(1f))
-                Text("$n", color = MuColors.text, fontWeight = FontWeight.Black)
-            }
-            if (s.extra > 0) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                Spacer(Modifier.width(20.dp))
-                Text("Extra notes (no penalty)", color = MuColors.textMuted, modifier = Modifier.weight(1f))
-                Text("${s.extra}", color = MuColors.textMuted, fontWeight = FontWeight.Bold)
+            s.timing?.let {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${it.early} early", color = MuColors.textDim, fontSize = 13.sp)
+                    Text("${it.onTime} on time", color = MuColors.primary, fontSize = 13.sp)
+                    Text("${it.late} late", color = MuColors.textDim, fontSize = 13.sp)
+                }
             }
         }
-
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChunkyButton("Song setup", onSetup, Modifier.weight(1f), color = MuColors.surfaceHi, lip = MuColors.surface, textColor = MuColors.text, height = 48.dp)
+            ChunkyButton("Play again", onRetry, Modifier.weight(1f), icon = Icons.Filled.Refresh, height = 48.dp, enabled = ready)
+        }
+        if (s.miss == s.total) LocalOpenAudio.current?.let { open ->
+            Banner("All notes missed. Check your input level.", MuColors.cyan, action = "Audio", onAction = open)
+        }
+    }
+    val details = @Composable {
+        review()
         s.timing?.let { TimingCard(it) }
-
-        ChunkyButton("Play again", onRetry, Modifier.fillMaxWidth(), icon = Icons.Filled.Refresh, height = 62.dp)
-        ChunkyButton("Back to songs", onBack, Modifier.fillMaxWidth(), color = MuColors.accent, lip = MuColors.accentLip, textColor = Color.White, height = 62.dp)
+        Breakdown(s)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (maxWidth >= 600.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PracticePane(Modifier.weight(.88f)) { scorecard() }
+                PracticePane(Modifier.weight(1.12f)) { details() }
+            }
+        } else PracticePane(Modifier.fillMaxWidth()) { scorecard(); details() }
     }
 }
 
-/** Three stars popping in one after another; the middle one bigger and raised. */
 @Composable
-private fun BigStars(earned: Int) {
-    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (i in 0 until 3) {
-            val a = remember { Animatable(0f) }
-            LaunchedEffect(earned) {
-                delay(250L + 320L * i)
-                a.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow))
-            }
-            val lit = i < earned
-            val sz = if (i == 1) 92.dp else 70.dp
-            Icon(Icons.Filled.Star, null, tint = if (lit) MuColors.star else Color(0xFF2A2C30),
-                modifier = Modifier.padding(bottom = if (i == 1) 18.dp else 0.dp).size(sz).scale(if (lit) a.value else 1f))
+private fun ResultStat(label: String, value: String) {
+    Column {
+        Text(label, fontSize = 12.sp, color = MuColors.textDim)
+        Text(value, fontSize = 17.sp, color = MuColors.text, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun Breakdown(s: Summary) {
+    MuCard(Modifier.fillMaxWidth()) {
+        Text("BREAKDOWN", style = OverlineStyle)
+        Spacer(Modifier.height(12.dp))
+        val parts = listOf(
+            Triple("Perfect", s.perfect, MuColors.perfect), Triple("Good", s.good, MuColors.good), Triple("OK", s.ok, MuColors.ok),
+            Triple("Octave off", s.partial, MuColors.partial), Triple("Wrong / unclear", s.wrong, MuColors.wrong), Triple("Missed", s.miss, MuColors.miss),
+            Triple("Matched in Wait", s.matched, MuColors.perfect), Triple("Skipped", s.skipped, MuColors.textMuted),
+        ).filter { it.second > 0 }
+        Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(Color(0x14FFFFFF))) {
+            for ((_, n, c) in parts) Box(Modifier.weight(n.toFloat()).fillMaxSize().background(c))
+        }
+        Spacer(Modifier.height(12.dp))
+        for ((label, n, c) in parts) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(c))
+            Spacer(Modifier.width(10.dp))
+            Text(label, color = MuColors.textDim, modifier = Modifier.weight(1f))
+            Text("$n", color = MuColors.text, fontWeight = FontWeight.Black)
+        }
+        if (s.extra > 0) Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+            Spacer(Modifier.width(20.dp))
+            Text("Extra notes (no penalty)", color = MuColors.textMuted, modifier = Modifier.weight(1f))
+            Text("${s.extra}", color = MuColors.textMuted, fontWeight = FontWeight.Bold)
         }
     }
 }

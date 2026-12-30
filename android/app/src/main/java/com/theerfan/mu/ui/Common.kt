@@ -77,7 +77,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.theerfan.mu.audio.AudioSession
-import kotlin.math.abs
 
 /** Full-screen gradient backdrop with soft colour glows; content is inset from system bars and cutouts. */
 @Composable
@@ -98,7 +97,7 @@ fun Modifier.muBackground(): Modifier = drawBehind {
 /** Transparent top bar: round back button, bold title, optional trailing actions. */
 @Composable
 fun MuTopBar(title: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
             RoundIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
             Spacer(Modifier.width(14.dp))
@@ -134,21 +133,21 @@ fun ChunkyButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val lipH = 6.dp
+    val lipH = 3.dp
     val sink by animateDpAsState(if (pressed && enabled) lipH - 1.dp else 0.dp, tween(70), label = "sink")
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(14.dp)
     val face = if (enabled) color else MuColors.surfaceHi
     Box(modifier.height(height).clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)) {
         Box(Modifier.matchParentSize().padding(top = lipH).clip(shape).background(if (enabled) lip else MuColors.surface))
         Box(
             Modifier.fillMaxWidth().height(height - lipH).offset { IntOffset(0, sink.roundToPx()) }.clip(shape)
-                .background(Brush.verticalGradient(listOf(lerp(face, Color.White, 0.18f), face))),
+                .background(Brush.verticalGradient(listOf(lerp(face, Color.White, 0.08f), face))),
             contentAlignment = Alignment.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 val fg = if (enabled) textColor else MuColors.textMuted
                 if (icon != null) { Icon(icon, null, tint = fg, modifier = Modifier.size(26.dp)); Spacer(Modifier.width(8.dp)) }
-                Text(text.uppercase(), color = fg, fontWeight = FontWeight.Black, fontSize = 17.sp, letterSpacing = 1.2.sp)
+                Text(text, color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -226,7 +225,7 @@ fun StatTile(label: String, value: String, modifier: Modifier = Modifier, color:
 /** Procedural square cover: gradient picked from the title, six "strings" and the title's initial. */
 @Composable
 fun SongCover(title: String, modifier: Modifier = Modifier, size: Dp = 56.dp) {
-    val (a, b) = MuColors.covers[abs(title.hashCode()) % MuColors.covers.size]
+    val (a, b) = MuColors.covers[title.hashCode().mod(MuColors.covers.size)]
     val initial = title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "♪"
     Box(modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).background(Brush.linearGradient(listOf(a, b))), contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {

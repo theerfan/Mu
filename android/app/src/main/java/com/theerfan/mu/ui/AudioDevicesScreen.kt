@@ -106,9 +106,6 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                                     ::connect, Modifier.fillMaxWidth(), height = 48.dp)
                             }
                         }
-                        TextButton(onClick = { connectPending = false; devices.useDirect(false) }) {
-                            Text("Return to Android audio", color = MuColors.cyan)
-                        }
                     } else {
                         PortPicker("INPUT", ports.inputs, devices.input, if (ready) AudioSession.route.input else null) {
                             devices.select(it, devices.output)
@@ -129,12 +126,18 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                             }
                         }
                     }
+                    if (devices.direct) TextButton(onClick = { connectPending = false; devices.useDirect(false) }) {
+                        Text("Use Android audio", color = MuColors.textDim)
+                    }
                 }
             }
             val diagnostics = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (ready) SignalPanel()
                     MuCard(Modifier.fillMaxWidth(), padding = 14.dp, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!devices.direct) {
+                            ChunkyButton("Connect Spark GO", ::connect, Modifier.fillMaxWidth(), height = 48.dp)
+                        }
                         Text("USB AUDIO", style = OverlineStyle.copy(color = MuColors.cyan))
                         val inputs = ports.inputs.count { it.usb }
                         val outputs = ports.outputs.count { it.usb }
@@ -158,9 +161,6 @@ fun AudioDevicesScreen(hasMic: Boolean, requestMic: () -> Unit, onBack: () -> Un
                             else -> "Select both amp ports. Test output with headphones and pick one string."
                         }
                         if (hint != null && hint != error) Text(hint, color = MuColors.textDim, fontSize = 14.sp)
-                        if (!devices.direct) {
-                            ChunkyButton("Connect Spark GO", ::connect, Modifier.fillMaxWidth(), height = 48.dp)
-                        }
                         if ((!devices.direct || !ready) && inputs == 1 && outputs == 1) {
                             TextButton(onClick = {
                                 connectPending = false
@@ -226,7 +226,7 @@ private fun SignalPanel() {
     }
     val peak = info[4]
     fun db(value: Float) = 20f * log10(value.coerceAtLeast(.00001f))
-    MuCard(Modifier.fillMaxWidth(), padding = 14.dp, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    MuCard(Modifier.fillMaxWidth(), padding = 12.dp, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("INPUT LEVEL", style = OverlineStyle)
         LevelMeter(db(peak))
         val hint = when {
@@ -249,10 +249,10 @@ private fun SignalPanel() {
             }
         }
         Text("Detection gain   +$gain dB", color = MuColors.text, fontWeight = FontWeight.Bold)
-        Slider(value = gain.toFloat(), onValueChange = {
+        StudioSlider(gain.toFloat(), {
             gain = it.roundToInt()
             AudioSession.setCapture(context, channel, gain)
-        }, valueRange = 0f..30f, steps = 29)
-        Text("Only affects note detection. Monitor your guitar through the amp.", color = MuColors.textMuted, fontSize = 13.sp)
+        }, "Detection gain", Modifier.fillMaxWidth(), range = 0f..30f, steps = 29)
+        Text("Adjusts detection only. Monitor through the amp.", color = MuColors.textMuted, fontSize = 13.sp, lineHeight = 16.sp)
     }
 }

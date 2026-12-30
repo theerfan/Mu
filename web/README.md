@@ -9,9 +9,9 @@ Open **Mu.html** in a current desktop browser. You can copy just that file to an
 - For guitar, play the fret number when it meets the green line. The high string is on top. Use the arrow keys to step through notes. Clicking a note lets you hear it.
 - For singing, select **Singing**. The target follows the highest note of each event in the chosen part. Use the settings button to shift the key. With the mic enabled, the blue line shows your pitch.
 - Use **−** and **+** by the percentage to change speed from 40% to 150%. Click the percentage for normal speed. The buttons above the chart change horizontal zoom.
-- Press **L** to loop a section or set start and end times in seconds. Click a section name below the chart to jump there. The end time excludes the next attack.
+- Select **Loop section** to repeat the current section. Press **L** for a custom range. Choose the first and last bars to include or switch to **Seconds** for precise cuts. Audio-only recordings use seconds. Click a section name below the chart to jump there.
 - To practice by ear, drop a recording in the player. Click the waveform to seek, or use the arrow keys to skip five seconds. The browser handles decoding and pitch preservation. Audio alone provides no note targets or scoring.
-- To play a recording **with** a chart, load the chart first, open settings, attach the recording and enter the time of the chart’s first beat in that recording. This replaces any embedded Mu backing parts. Turn off **Guide** to mute the synthesized lead.
+- To play a recording **with** a chart, load the chart first, open **Practice settings → Timing & recording**, attach the recording and enter the time of the chart’s first beat in that recording. This replaces any embedded Mu backing parts. Turn off **Guide** to mute the synthesized lead.
 
 ## USB guitar and headphones
 
@@ -31,7 +31,7 @@ The mic is optional. **Mic off** turns on live feedback when clicked. **Wait mod
 
 On the fretboard, correct notes turn green. The label above the playhead shows on time (✓), early (←) or late (→) with the timing offset in milliseconds. A red × means missed and a red ! means wrong pitch. In Wait mode the label shows **Matched** or **Skipped**. The timing summary counts only correct, timed guitar notes. It shows how far you were from the beat on average, so early and late notes cannot cancel each other out.
 
-Review the two-bar tiles after playing guitar with input enabled. The highlighted passage favors repeated problems. Pick a tile, retry at the current speed, slow down by 15 percentage points, or play in context at full speed. The timed exercise includes the preceding bar if available. Only the selected bars are scored. While looping, open **Loop → Review last loop** to compare attempts. The comparison resets when you change charts.
+Review the two-bar tiles after playing guitar with input enabled. The highlighted passage favors repeated problems. Pick a tile to retry or play in context at full speed. If you hit fewer than three quarters of the targets above 75% tempo, Mu suggests a slower retry and keeps the previous speed available. The timed exercise includes the preceding bar if available. Only the selected bars are scored. While looping, open **Loop → Review last loop** to compare attempts. The comparison resets when you change charts.
 
 **H**, **P** and **P.M.** mark hammer-ons, pull-offs and palm muting. Bend distances are in semitones. Technique labels are instructions, and scoring still uses pitch and timing.
 

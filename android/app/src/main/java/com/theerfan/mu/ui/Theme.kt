@@ -18,10 +18,10 @@ object MuColors {
     val stroke = Color(0x1AFFFFFF)
     val text = Color.White
     val textDim = Color(0xFFB8BBC2)
-    val textMuted = Color(0xFF6E727B)
+    val textMuted = Color(0xFF969EA9)
 
     // Brand / actions
-    val primary = Color(0xFF3BE37A)        // the big green "play" colour
+    val primary = Color(0xFF59EE93)        // the big green "play" colour
     val primaryLip = Color(0xFF1B9A4D)
     val onPrimary = Color(0xFF07301A)
     val accent = Color(0xFF2F8CFF)
